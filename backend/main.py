@@ -136,6 +136,21 @@ def process_transcript(
             pass
 
 
+def print_audio_devices() -> None:
+    """List available microphone input devices and default selection."""
+    import sounddevice as sd
+
+    default_in = sd.default.device[0]
+    print("\n=== Available Microphone Input Devices ===")
+    for idx, dev in enumerate(sd.query_devices()):
+        if dev["max_input_channels"] > 0:
+            marker = " [DEFAULT]" if idx == default_in else ""
+            print(
+                f"  [{idx}] {dev['name']} "
+                f"(ch={dev['max_input_channels']}, sr={int(dev['default_samplerate'])}){marker}"
+            )
+
+
 def run_voice_loop(
     *,
     settings: Settings,
@@ -143,8 +158,15 @@ def run_voice_loop(
     brain: VertexBrainClient,
     tts: ChirpTTS,
     max_turns: int = 0,
+    input_device: int | None = None,
+    debug_wake: bool = False,
 ) -> int:
     """Run the single-stream offline wake-word -> STT -> Vertex AI -> TTS loop."""
+    import sounddevice as sd
+
+    dev_idx = input_device if input_device is not None else sd.default.device[0]
+    dev_name = sd.query_devices(dev_idx, kind="input")["name"] if dev_idx is not None else "default"
+
     print(f"Loading Faster-Whisper ({settings.stt_model}, device={settings.stt_device}, {settings.stt_compute_type})...")
     stt = SpeechToText(
         model_name=settings.stt_model,
@@ -157,6 +179,7 @@ def run_voice_loop(
     with SingleAudioStream(
         sample_rate=settings.audio_sample_rate,
         channels=settings.audio_channels,
+        device=input_device,
     ) as mic_stream:
         wake_session = WakeWordSession(
             mic_stream,
@@ -166,15 +189,17 @@ def run_voice_loop(
             vad_silence_timeout_s=settings.vad_silence_timeout_s,
             max_utterance_seconds=settings.max_utterance_seconds,
         )
+        wake_phrase = '"Jarvis"' if "porcupine" in wake_session.engine_name else '"Hey Jarvis"'
         print(
-            f"Jarvis Phase 1 ready | wake_engine={wake_session.engine_name} | "
-            f"model={settings.vertex_model} (thinking=minimal) | voice={settings.tts_voice_name}"
+            f"Jarvis Phase 1 ready | wake_engine={wake_session.engine_name} "
+            f"(threshold={settings.wake_word_sensitivity}) | mic=[{dev_idx}] {dev_name} | "
+            f"model={settings.vertex_model} | voice={settings.tts_voice_name}"
         )
-        print("Listening for wake word... Press Ctrl+C to exit.\n")
+        print(f"Listening for {wake_phrase}... Press Ctrl+C to exit.\n")
 
         try:
             while max_turns <= 0 or turns < max_turns:
-                detected = wake_session.wait_for_wake_word()
+                detected = wake_session.wait_for_wake_word(debug=debug_wake)
                 if not detected:
                     break
 
@@ -225,6 +250,22 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Run a single non-mic text prompt through Vertex AI + Chirp 3: HD TTS and exit",
     )
+    parser.add_argument(
+        "--list-devices",
+        action="store_true",
+        help="List available microphone input devices and exit",
+    )
+    parser.add_argument(
+        "--input-device",
+        type=int,
+        default=None,
+        help="Sounddevice input device index to use for microphone capture",
+    )
+    parser.add_argument(
+        "--debug-wake",
+        action="store_true",
+        help="Print live microphone RMS and wake-word scores while listening",
+    )
     return parser
 
 
@@ -232,6 +273,10 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     settings = load_settings()
     repo = JarvisRepository(settings.db_path)
+
+    if args.list_devices:
+        print_audio_devices()
+        return 0
 
     if args.cost_report:
         print_cost_report(repo, settings)
@@ -274,6 +319,8 @@ def main(argv: list[str] | None = None) -> int:
         brain=brain,
         tts=tts,
         max_turns=args.max_turns,
+        input_device=args.input_device,
+        debug_wake=args.debug_wake,
     )
 
 

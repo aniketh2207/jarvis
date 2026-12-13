@@ -44,35 +44,37 @@ class _WakeEngine(Protocol):
 class _OpenWakeWordEngine:
     """Offline openWakeWord detector using the built-in hey_jarvis ONNX model."""
 
-    def __init__(self, threshold: float = 0.5) -> None:
+    def __init__(self, threshold: float = 0.3) -> None:
         import openwakeword.utils
         from openwakeword.model import Model
 
         self.threshold = threshold
         self.chunk_samples = 1280  # 80 ms @ 16 kHz
         self.name = "openwakeword:hey_jarvis"
+        self.last_score = 0.0
 
         try:
             self._model = Model(
                 wakeword_models=["hey_jarvis"],
                 inference_framework="onnx",
-                vad_threshold=0.45,
+                vad_threshold=0,
             )
         except Exception:
             openwakeword.utils.download_models(model_names=["hey_jarvis"])
             self._model = Model(
                 wakeword_models=["hey_jarvis"],
                 inference_framework="onnx",
-                vad_threshold=0.45,
+                vad_threshold=0,
             )
         self._cooldown_until = 0.0
 
     def process_chunk(self, pcm_int16: np.ndarray) -> bool:
         now = time.monotonic()
         scores = self._model.predict(pcm_int16)
+        score = float(scores.get("hey_jarvis", 0.0))
+        self.last_score = score
         if now < self._cooldown_until:
             return False
-        score = float(scores.get("hey_jarvis", 0.0))
         if score >= self.threshold:
             self._cooldown_until = now + 1.5
             self._model.reset()
@@ -161,11 +163,14 @@ class WakeWordSession:
     def engine_name(self) -> str:
         return self.detector.name
 
-    def wait_for_wake_word(self, stop_check: object = None) -> bool:
+    def wait_for_wake_word(self, stop_check: object = None, debug: bool = False) -> bool:
         """Block until the wake word is detected on the shared stream, or stop_check returns True."""
         chunk_size = self.detector.chunk_samples
         acc = np.empty(0, dtype=np.int16)
         self.detector.reset()
+        last_debug_log = time.monotonic()
+        peak_rms = 0.0
+        peak_score = 0.0
 
         while True:
             if callable(stop_check) and stop_check():
@@ -179,7 +184,23 @@ class WakeWordSession:
             while acc.shape[0] >= chunk_size:
                 chunk = acc[:chunk_size]
                 acc = acc[chunk_size:]
-                if self.detector.process_chunk(chunk):
+                if debug:
+                    rms = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
+                    peak_rms = max(peak_rms, rms)
+                triggered = self.detector.process_chunk(chunk)
+                if debug:
+                    score = float(getattr(self.detector, "last_score", 0.0))
+                    peak_score = max(peak_score, score)
+                    now = time.monotonic()
+                    if score >= 0.05 or (now - last_debug_log) >= 1.0:
+                        print(
+                            f"  [wake-debug] rms={peak_rms:.1f} | hey_jarvis_score={peak_score:.3f}",
+                            flush=True,
+                        )
+                        peak_rms = 0.0
+                        peak_score = 0.0
+                        last_debug_log = now
+                if triggered:
                     del acc
                     return True
 
@@ -227,7 +248,7 @@ class WakeWordSession:
 
                     vad_score = float(self.vad.predict(chunk, frame_size=vad_chunk))
                     rms = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
-                    is_speech = vad_score >= 0.45 and rms >= 120.0
+                    is_speech = vad_score >= 0.40 and rms >= 50.0
 
                     if not speech_started:
                         pre_speech_chunks.append(chunk)
