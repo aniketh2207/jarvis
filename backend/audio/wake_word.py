@@ -147,7 +147,7 @@ class WakeWordSession:
         sensitivity: float = 0.5,
         vad_silence_timeout_s: float = 1.3,
         max_utterance_seconds: float = 15.0,
-        speech_start_timeout_s: float = 5.0,
+        speech_start_timeout_s: float = 2.5,
     ) -> None:
         from openwakeword.vad import VAD
 
@@ -208,12 +208,13 @@ class WakeWordSession:
                     del acc
                     return True
 
-    def capture_utterance(self, debug: bool = False) -> np.ndarray:
-        """Play wake chime, then capture a single spoken command until VAD silence timeout.
+    def capture_utterance(self, debug: bool = False, play_chime: bool = True) -> np.ndarray:
+        """Optionally play wake chime, then capture a spoken command until VAD silence timeout.
 
         Returns 1D float32 audio in [-1.0, 1.0] (or empty array if no speech detected).
         """
-        play_wake_chime(blocking=False)
+        if play_chime:
+            play_wake_chime(blocking=False)
 
         self.vad.reset_states()
         vad_chunk = self.vad_frame_samples

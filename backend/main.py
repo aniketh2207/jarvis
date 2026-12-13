@@ -16,7 +16,7 @@ from backend.audio.stt import SpeechToText  # noqa: E402
 from backend.audio.tts import ChirpTTS  # noqa: E402
 from backend.audio.wake_word import WakeWordSession  # noqa: E402
 from backend.brain.circuit_breaker import DailyCapExceededError, DailyCircuitBreaker  # noqa: E402
-from backend.brain.vertex_client import VertexBrainClient  # noqa: E402
+from backend.brain.vertex_client import VertexBrainClient, local_salutation  # noqa: E402
 from backend.config import Settings, load_settings  # noqa: E402
 from backend.db.repository import JarvisRepository  # noqa: E402
 
@@ -136,6 +136,55 @@ def process_transcript(
             pass
 
 
+def handle_wake_only(
+    *,
+    wake_label: str,
+    repo: JarvisRepository,
+    tts: ChirpTTS,
+    mic_stream: SingleAudioStream | None = None,
+) -> str:
+    """Speak a time-appropriate greeting when woken with no command and log it."""
+    greeting_text = f"{local_salutation()} sir, what can I do for you?"
+    interaction_id = repo.log_interaction(
+        raw_transcript="[wake-only]",
+        route="local_fast_path",
+        tool_name="wake_greeting",
+        status="ok",
+        latency_ms=0.0,
+    )
+    try:
+        tts_res = tts.speak(
+            greeting_text,
+            interaction_id=interaction_id,
+            mic_stream=mic_stream,
+        )
+        repo.update_interaction(
+            interaction_id,
+            status="ok",
+            tool_name="wake_greeting",
+            latency_ms=round(tts_res.first_audio_ms, 2),
+        )
+        print(
+            f"[WAKE: {wake_label}] -> [WAKE-ONLY] -> "
+            f"[RESPONSE: {greeting_text!r}] -> "
+            f"[LATENCY {tts_res.first_audio_ms:.0f} ms (tts_first_audio)] -> "
+            f"[COST ₹{tts_res.cost_inr:.4f}]"
+        )
+        print(
+            f"  Chirp 3: HD chars={tts_res.chars_used} "
+            f"(monthly remaining: {tts_res.free_tier_remaining:,} / {tts.free_tier_limit:,})"
+        )
+    except Exception as exc:
+        repo.update_interaction(
+            interaction_id,
+            status="error",
+            tool_name="wake_greeting",
+            error_message=f"{type(exc).__name__}: {exc}",
+        )
+        print(f"[WAKE: {wake_label}] -> [WAKE-ONLY ERROR: {exc}]")
+    return greeting_text
+
+
 def print_audio_devices() -> None:
     """List available microphone input devices and default selection."""
     import sounddevice as sd
@@ -204,19 +253,28 @@ def run_voice_loop(
                     break
 
                 audio_f32 = wake_session.capture_utterance(debug=debug_wake)
-                if audio_f32.size == 0:
-                    dbg = wake_session.last_capture_debug
-                    print(
-                        f"[WAKE: {wake_session.engine_name}] -> [NO SPEECH CAPTURED "
-                        f"(peak_rms={dbg.get('peak_rms', 0)}, peak_vad={dbg.get('peak_vad', 0)}, "
-                        f"noise_floor={dbg.get('noise_floor', 0)})]"
-                    )
-                    continue
+                transcript = ""
+                stt_ms = 0.0
+                if audio_f32.size > 0:
+                    transcript, stt_ms = stt.transcribe(audio_f32)
 
-                transcript, stt_ms = stt.transcribe(audio_f32)
                 if not transcript:
-                    print(f"[WAKE: {wake_session.engine_name}] -> [EMPTY TRANSCRIPT]")
-                    continue
+                    handle_wake_only(
+                        wake_label=wake_session.engine_name,
+                        repo=repo,
+                        tts=tts,
+                        mic_stream=mic_stream,
+                    )
+                    # Listen once immediately for the follow-up command without requiring wake word again
+                    followup_f32 = wake_session.capture_utterance(
+                        debug=debug_wake,
+                        play_chime=False,
+                    )
+                    if followup_f32.size == 0:
+                        continue
+                    transcript, stt_ms = stt.transcribe(followup_f32)
+                    if not transcript:
+                        continue
 
                 turns += 1
                 process_transcript(

@@ -294,3 +294,28 @@ def test_capture_utterance_handles_quiet_mic_levels(monkeypatch: pytest.MonkeyPa
     assert audio_f32.size >= 480 * 6
     assert float(np.max(np.abs(audio_f32))) >= 0.1
     session.close()
+
+
+def test_handle_wake_only_greets_and_logs(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from backend.main import handle_wake_only
+
+    repo = JarvisRepository(tmp_path / "jarvis.db")
+    tts = _FakeTTS(repository=repo)
+
+    greeting = handle_wake_only(
+        wake_label="openwakeword:hey_jarvis",
+        repo=repo,
+        tts=tts,  # type: ignore[arg-type]
+    )
+
+    assert greeting.endswith("sir, what can I do for you?")
+    assert tts.spoken == [greeting]
+    out = capsys.readouterr().out
+    assert "[WAKE-ONLY]" in out
+    summary = repo.get_monthly_summary()
+    assert summary["total_interactions"] == 1
+    assert summary["vertex_calls"] == 0
+    assert summary["tts_calls"] == 1
