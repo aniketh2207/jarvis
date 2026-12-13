@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -136,6 +137,76 @@ def process_transcript(
             pass
 
 
+DISMISSAL_PHRASES = frozenset({
+    "thank you",
+    "thanks",
+    "thank you jarvis",
+    "thanks jarvis",
+    "thats all",
+    "that is all",
+    "no",
+    "no thanks",
+    "no thank you",
+    "nope",
+    "nothing",
+    "never mind",
+    "nevermind",
+    "stop",
+    "cancel",
+    "go to sleep",
+    "sleep",
+    "bye",
+    "goodbye",
+    "dismiss",
+    "stand down",
+})
+
+NOISE_SINGLE_WORDS = frozenset({
+    "uh",
+    "um",
+    "hmm",
+    "hm",
+    "ah",
+    "oh",
+    "eh",
+    "ok",
+    "okay",
+    "yeah",
+    "yep",
+    "you",
+    "the",
+    "a",
+    "i",
+    "so",
+    "and",
+    "but",
+})
+
+WHISPER_HALLUCINATIONS = frozenset({
+    "thank you for watching",
+    "thanks for watching",
+    "subscribe",
+    "please subscribe",
+    "you",
+})
+
+
+def is_dismissal_or_noise(transcript: str) -> tuple[bool, str]:
+    """Check locally (₹0) if a follow-up transcript is a dismissal or noise/filler."""
+    cleaned = re.sub(r"[^\w\s]", "", transcript.lower().replace("'", ""))
+    normalized = " ".join(cleaned.split())
+    if not normalized or len(normalized) < 3:
+        return (True, "noise")
+    if normalized in DISMISSAL_PHRASES:
+        return (True, "dismissal")
+    if normalized in WHISPER_HALLUCINATIONS:
+        return (True, "noise")
+    words = normalized.split()
+    if len(words) == 1 and words[0] in NOISE_SINGLE_WORDS:
+        return (True, "noise")
+    return (False, "")
+
+
 def handle_wake_only(
     *,
     wake_label: str,
@@ -265,27 +336,50 @@ def run_voice_loop(
                         tts=tts,
                         mic_stream=mic_stream,
                     )
-                    # Listen once immediately for the follow-up command without requiring wake word again
+                else:
+                    turns += 1
+                    process_transcript(
+                        transcript=transcript,
+                        stt_ms=stt_ms,
+                        wake_label=wake_session.engine_name,
+                        repo=repo,
+                        brain=brain,
+                        tts=tts,
+                        mic_stream=mic_stream,
+                    )
+
+                # Multi-turn follow-up window (₹0 while silent; exits on timeout/dismissal/noise)
+                while settings.follow_up_window_s > 0 and (max_turns <= 0 or turns < max_turns):
+                    print(
+                        f"  [follow-up] listening for {settings.follow_up_window_s:.1f}s "
+                        "(silent or 'thank you' to sleep)...",
+                        flush=True,
+                    )
                     followup_f32 = wake_session.capture_utterance(
                         debug=debug_wake,
                         play_chime=False,
+                        speech_start_timeout_s=settings.follow_up_window_s,
                     )
                     if followup_f32.size == 0:
-                        continue
-                    transcript, stt_ms = stt.transcribe(followup_f32)
-                    if not transcript:
-                        continue
+                        print("  [follow-up] window closed -> sleep")
+                        break
 
-                turns += 1
-                process_transcript(
-                    transcript=transcript,
-                    stt_ms=stt_ms,
-                    wake_label=wake_session.engine_name,
-                    repo=repo,
-                    brain=brain,
-                    tts=tts,
-                    mic_stream=mic_stream,
-                )
+                    followup_text, followup_stt_ms = stt.transcribe(followup_f32)
+                    skip, reason = is_dismissal_or_noise(followup_text)
+                    if skip:
+                        print(f"  [follow-up] {reason} ({followup_text!r}) -> sleep")
+                        break
+
+                    turns += 1
+                    process_transcript(
+                        transcript=followup_text,
+                        stt_ms=followup_stt_ms,
+                        wake_label="follow-up",
+                        repo=repo,
+                        brain=brain,
+                        tts=tts,
+                        mic_stream=mic_stream,
+                    )
         except KeyboardInterrupt:
             print("\nStopping Jarvis Phase 1 CLI loop.")
         finally:

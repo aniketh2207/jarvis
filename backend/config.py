@@ -45,6 +45,7 @@ class Settings:
     wake_word_sensitivity: float
     vad_silence_timeout_s: float
     max_utterance_seconds: float
+    follow_up_window_s: float
     usd_to_inr: float
     vertex_daily_cap: int
     vertex_input_usd_per_1m: float
@@ -92,6 +93,9 @@ def load_settings(env_path: Path | None = None) -> Settings:
     max_utterance_seconds = float(os.getenv("MAX_UTTERANCE_SECONDS", "15.0"))
     if max_utterance_seconds <= 0:
         raise ValueError("MAX_UTTERANCE_SECONDS must be positive")
+    follow_up_window_s = float(os.getenv("FOLLOW_UP_WINDOW_S", "5.0"))
+    if follow_up_window_s < 0:
+        raise ValueError("FOLLOW_UP_WINDOW_S cannot be negative")
 
     usd_to_inr = float(os.getenv("USD_TO_INR", "86.50"))
     if usd_to_inr <= 0:
@@ -125,6 +129,7 @@ def load_settings(env_path: Path | None = None) -> Settings:
         wake_word_sensitivity=wake_word_sensitivity,
         vad_silence_timeout_s=vad_silence_timeout_s,
         max_utterance_seconds=max_utterance_seconds,
+        follow_up_window_s=follow_up_window_s,
         usd_to_inr=usd_to_inr,
         vertex_daily_cap=vertex_daily_cap,
         vertex_input_usd_per_1m=vertex_input_usd_per_1m,
@@ -132,6 +137,6 @@ def load_settings(env_path: Path | None = None) -> Settings:
         vertex_cached_usd_per_1m=vertex_cached_usd_per_1m,
         google_cloud_project=google_cloud_project,
         google_cloud_location=os.getenv("GOOGLE_CLOUD_LOCATION", "global").strip(),
-        vertex_model=os.getenv("VERTEX_MODEL", "gemini-4-hydrogen").strip(),
+        vertex_model=os.getenv("VERTEX_MODEL", "gemini-3.5-flash-lite").strip(),
         tts_voice_name=os.getenv("TTS_VOICE_NAME", "en-GB-Chirp3-HD-Charon").strip(),
     )

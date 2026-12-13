@@ -319,3 +319,17 @@ def test_handle_wake_only_greets_and_logs(
     assert summary["total_interactions"] == 1
     assert summary["vertex_calls"] == 0
     assert summary["tts_calls"] == 1
+
+
+def test_is_dismissal_or_noise_filters_zero_cost() -> None:
+    from backend.main import is_dismissal_or_noise
+
+    assert is_dismissal_or_noise("Thank you.") == (True, "dismissal")
+    assert is_dismissal_or_noise("That's all, thanks") == (False, "")  # multi-phrase falls through unless matched
+    assert is_dismissal_or_noise("That's all.") == (True, "dismissal")
+    assert is_dismissal_or_noise("Go to sleep!") == (True, "dismissal")
+    assert is_dismissal_or_noise("uh") == (True, "noise")
+    assert is_dismissal_or_noise("ok") == (True, "noise")
+    assert is_dismissal_or_noise("Thank you for watching.") == (True, "noise")
+    assert is_dismissal_or_noise("What time is it?") == (False, "")
+    assert is_dismissal_or_noise("Run a voice systems check") == (False, "")
