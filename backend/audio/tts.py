@@ -1,0 +1,185 @@
+"""Google Cloud Chirp 3: HD TTS synthesis, direct audio playback, and free-tier accounting."""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass
+from typing import Iterator
+
+import google.auth
+import sounddevice as sd
+from google.cloud import texttospeech
+
+from backend.audio.stream import SingleAudioStream
+from backend.config import CHIRP_FREE_TIER_CHARS_PER_MONTH
+from backend.db.repository import JarvisRepository
+
+logger = logging.getLogger(__name__)
+
+CHIRP_SAMPLE_RATE_HZ = 24000
+
+
+@dataclass(frozen=True)
+class TTSResult:
+    """Outcome and metered cost metrics for a single TTS synthesis + playback."""
+
+    voice_name: str
+    chars_used: int
+    monthly_chars_used: int
+    free_tier_remaining: int
+    cost_usd: float
+    cost_inr: float
+    first_audio_ms: float
+    latency_ms: float
+
+
+class ChirpTTS:
+    """Google Cloud Chirp 3: HD synthesizer that streams directly to speakers with zero disk writes."""
+
+    def __init__(
+        self,
+        *,
+        repository: JarvisRepository,
+        voice_name: str = "en-GB-Chirp3-HD-Charon",
+        fx_rate_inr: float = 86.50,
+        free_tier_limit: int = CHIRP_FREE_TIER_CHARS_PER_MONTH,
+    ) -> None:
+        credentials, _ = google.auth.default(
+            scopes=["https://www.googleapis.com/auth/cloud-platform"]
+        )
+        self._client = texttospeech.TextToSpeechClient(credentials=credentials)
+        self.repository = repository
+        self.voice_name = voice_name
+        self.language_code = "-".join(voice_name.split("-")[:2]) or "en-GB"
+        self.fx_rate_inr = fx_rate_inr
+        self.free_tier_limit = free_tier_limit
+
+    def _stream_requests(self, text: str) -> Iterator[texttospeech.StreamingSynthesizeRequest]:
+        config = texttospeech.StreamingSynthesizeConfig(
+            voice=texttospeech.VoiceSelectionParams(
+                language_code=self.language_code,
+                name=self.voice_name,
+            ),
+            streaming_audio_config=texttospeech.StreamingAudioConfig(
+                audio_encoding=texttospeech.AudioEncoding.PCM,
+                sample_rate_hertz=CHIRP_SAMPLE_RATE_HZ,
+            ),
+        )
+        yield texttospeech.StreamingSynthesizeRequest(streaming_config=config)
+        yield texttospeech.StreamingSynthesizeRequest(
+            input=texttospeech.StreamingSynthesisInput(text=text)
+        )
+
+    def _play_streaming(self, text: str, t0: float) -> float:
+        responses = self._client.streaming_synthesize(requests=self._stream_requests(text))
+        first_audio_ms: float | None = None
+        with sd.RawOutputStream(
+            samplerate=CHIRP_SAMPLE_RATE_HZ,
+            channels=1,
+            dtype="int16",
+        ) as out_stream:
+            for response in responses:
+                if response.audio_content:
+                    if first_audio_ms is None:
+                        first_audio_ms = (time.perf_counter() - t0) * 1000.0
+                    out_stream.write(response.audio_content)
+        return first_audio_ms if first_audio_ms is not None else (time.perf_counter() - t0) * 1000.0
+
+    def _play_unary_fallback(self, text: str, t0: float) -> float:
+        response = self._client.synthesize_speech(
+            input=texttospeech.SynthesisInput(text=text),
+            voice=texttospeech.VoiceSelectionParams(
+                language_code=self.language_code,
+                name=self.voice_name,
+            ),
+            audio_config=texttospeech.AudioConfig(
+                audio_encoding=texttospeech.AudioEncoding.LINEAR16,
+                sample_rate_hertz=CHIRP_SAMPLE_RATE_HZ,
+            ),
+        )
+        pcm_bytes = response.audio_content
+        # Strip 44-byte RIFF/WAV header if present in LINEAR16 response
+        if pcm_bytes.startswith(b"RIFF") and len(pcm_bytes) > 44:
+            pcm_bytes = pcm_bytes[44:]
+        first_audio_ms = (time.perf_counter() - t0) * 1000.0
+        with sd.RawOutputStream(
+            samplerate=CHIRP_SAMPLE_RATE_HZ,
+            channels=1,
+            dtype="int16",
+        ) as out_stream:
+            out_stream.write(pcm_bytes)
+        return first_audio_ms
+
+    def speak(
+        self,
+        text: str,
+        *,
+        interaction_id: int | None = None,
+        mic_stream: SingleAudioStream | None = None,
+    ) -> TTSResult:
+        """Synthesize `text` via Chirp 3: HD, play over default speakers, and log cost_ledger."""
+        cleaned = text.strip()
+        if not cleaned:
+            used = self.repository.get_monthly_tts_chars()
+            return TTSResult(
+                voice_name=self.voice_name,
+                chars_used=0,
+                monthly_chars_used=used,
+                free_tier_remaining=max(0, self.free_tier_limit - used),
+                cost_usd=0.0,
+                cost_inr=0.0,
+                first_audio_ms=0.0,
+                latency_ms=0.0,
+            )
+
+        chars_used = len(cleaned)
+        chars_before = self.repository.get_monthly_tts_chars()
+        cost_usd, cost_inr = self.repository.calculate_tts_cost(
+            tts_chars=chars_used,
+            monthly_chars_used_before=chars_before,
+            fx_rate_inr=self.fx_rate_inr,
+            free_tier_limit=self.free_tier_limit,
+        )
+
+        if mic_stream is not None:
+            mic_stream.mute_input()
+
+        t0 = time.perf_counter()
+        try:
+            try:
+                first_audio_ms = self._play_streaming(cleaned, t0)
+            except Exception as stream_exc:
+                logger.warning(
+                    "Chirp 3 streaming_synthesize failed (%s); falling back to synthesize_speech",
+                    stream_exc,
+                )
+                first_audio_ms = self._play_unary_fallback(cleaned, t0)
+        finally:
+            if mic_stream is not None:
+                mic_stream.unmute_input()
+
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+
+        self.repository.log_cost(
+            service="cloud_tts",
+            model_or_voice=self.voice_name,
+            interaction_id=interaction_id,
+            tts_chars=chars_used,
+            cost_usd=cost_usd,
+            cost_inr=cost_inr,
+            fx_rate_inr=self.fx_rate_inr,
+        )
+
+        monthly_chars_used = chars_before + chars_used
+        free_tier_remaining = max(0, self.free_tier_limit - monthly_chars_used)
+        return TTSResult(
+            voice_name=self.voice_name,
+            chars_used=chars_used,
+            monthly_chars_used=monthly_chars_used,
+            free_tier_remaining=free_tier_remaining,
+            cost_usd=cost_usd,
+            cost_inr=cost_inr,
+            first_audio_ms=first_audio_ms,
+            latency_ms=latency_ms,
+        )

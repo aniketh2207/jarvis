@@ -40,8 +40,16 @@ class Settings:
     stt_compute_type: str
     audio_sample_rate: int
     audio_channels: int
+    wake_word_engine: str
+    picovoice_access_key: str | None
+    wake_word_sensitivity: float
+    vad_silence_timeout_s: float
+    max_utterance_seconds: float
     usd_to_inr: float
     vertex_daily_cap: int
+    vertex_input_usd_per_1m: float
+    vertex_output_usd_per_1m: float
+    vertex_cached_usd_per_1m: float
     google_cloud_project: str | None
     google_cloud_location: str
     vertex_model: str
@@ -67,6 +75,24 @@ def load_settings(env_path: Path | None = None) -> Settings:
     if audio_channels != 1:
         raise ValueError("AUDIO_CHANNELS must be 1 (mono) per single-stream architecture rule")
 
+    raw_wake_engine = os.getenv("WAKE_WORD_ENGINE", "auto").strip().lower()
+    if raw_wake_engine not in ("auto", "porcupine", "openwakeword"):
+        raise ValueError(
+            f"WAKE_WORD_ENGINE must be 'auto', 'porcupine', or 'openwakeword', got {raw_wake_engine!r}"
+        )
+    raw_pv_key = os.getenv("PICOVOICE_ACCESS_KEY", "").strip()
+    picovoice_access_key = raw_pv_key if raw_pv_key else None
+    wake_word_sensitivity = float(os.getenv("WAKE_WORD_SENSITIVITY", "0.5"))
+    if not (0.0 < wake_word_sensitivity <= 1.0):
+        raise ValueError("WAKE_WORD_SENSITIVITY must be in (0.0, 1.0]")
+
+    vad_silence_timeout_s = float(os.getenv("VAD_SILENCE_TIMEOUT_S", "1.3"))
+    if vad_silence_timeout_s <= 0:
+        raise ValueError("VAD_SILENCE_TIMEOUT_S must be positive")
+    max_utterance_seconds = float(os.getenv("MAX_UTTERANCE_SECONDS", "15.0"))
+    if max_utterance_seconds <= 0:
+        raise ValueError("MAX_UTTERANCE_SECONDS must be positive")
+
     usd_to_inr = float(os.getenv("USD_TO_INR", "86.50"))
     if usd_to_inr <= 0:
         raise ValueError("USD_TO_INR must be positive")
@@ -74,6 +100,10 @@ def load_settings(env_path: Path | None = None) -> Settings:
     vertex_daily_cap = int(os.getenv("VERTEX_DAILY_CAP", "100"))
     if vertex_daily_cap < 0:
         raise ValueError("VERTEX_DAILY_CAP cannot be negative")
+
+    vertex_input_usd_per_1m = float(os.getenv("VERTEX_INPUT_USD_PER_1M", "0.30"))
+    vertex_output_usd_per_1m = float(os.getenv("VERTEX_OUTPUT_USD_PER_1M", "2.50"))
+    vertex_cached_usd_per_1m = float(os.getenv("VERTEX_CACHED_USD_PER_1M", "0.075"))
 
     raw_project = (
         os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCP_PROJECT_ID") or ""
@@ -90,10 +120,18 @@ def load_settings(env_path: Path | None = None) -> Settings:
         stt_compute_type=stt_compute_type,
         audio_sample_rate=audio_sample_rate,
         audio_channels=audio_channels,
+        wake_word_engine=raw_wake_engine,
+        picovoice_access_key=picovoice_access_key,
+        wake_word_sensitivity=wake_word_sensitivity,
+        vad_silence_timeout_s=vad_silence_timeout_s,
+        max_utterance_seconds=max_utterance_seconds,
         usd_to_inr=usd_to_inr,
         vertex_daily_cap=vertex_daily_cap,
+        vertex_input_usd_per_1m=vertex_input_usd_per_1m,
+        vertex_output_usd_per_1m=vertex_output_usd_per_1m,
+        vertex_cached_usd_per_1m=vertex_cached_usd_per_1m,
         google_cloud_project=google_cloud_project,
-        google_cloud_location=os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1").strip(),
+        google_cloud_location=os.getenv("GOOGLE_CLOUD_LOCATION", "global").strip(),
         vertex_model=os.getenv("VERTEX_MODEL", "gemini-4-hydrogen").strip(),
         tts_voice_name=os.getenv("TTS_VOICE_NAME", "en-GB-Chirp3-HD-Charon").strip(),
     )

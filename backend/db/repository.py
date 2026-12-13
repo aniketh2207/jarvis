@@ -61,6 +61,30 @@ class JarvisRepository:
         finally:
             conn.close()
 
+    def update_interaction(
+        self,
+        interaction_id: int,
+        *,
+        status: str,
+        tool_name: str | None = None,
+        error_message: str | None = None,
+        latency_ms: float = 0.0,
+    ) -> None:
+        """Update status, error_message, and latency_ms for an existing interaction."""
+        conn = get_connection(self.db_path)
+        try:
+            conn.execute(
+                """
+                UPDATE interactions
+                SET status = ?, tool_name = ?, error_message = ?, latency_ms = ?
+                WHERE id = ?
+                """,
+                (status, tool_name, error_message, latency_ms, interaction_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
     def get_interaction(self, interaction_id: int) -> dict[str, Any] | None:
         """Fetch a single interaction record by ID."""
         conn = get_connection(self.db_path)

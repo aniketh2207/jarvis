@@ -1,0 +1,281 @@
+"""Phase 1 CLI test harness for Jarvis v1 (Wake Word -> STT -> Vertex AI -> Chirp 3: HD TTS)."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+# Allow direct execution via `python backend/main.py` as well as `python -m backend.main`
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from backend.audio.stream import SingleAudioStream  # noqa: E402
+from backend.audio.stt import SpeechToText  # noqa: E402
+from backend.audio.tts import ChirpTTS  # noqa: E402
+from backend.audio.wake_word import WakeWordSession  # noqa: E402
+from backend.brain.circuit_breaker import DailyCapExceededError, DailyCircuitBreaker  # noqa: E402
+from backend.brain.vertex_client import VertexBrainClient  # noqa: E402
+from backend.config import Settings, load_settings  # noqa: E402
+from backend.db.repository import JarvisRepository  # noqa: E402
+
+
+def print_cost_report(repo: JarvisRepository, settings: Settings) -> None:
+    """Print monthly commands, INR spend, token usage, and Chirp 3: HD free-tier balance."""
+    summary = repo.get_monthly_summary(
+        chirp_free_tier_limit=settings.chirp_free_tier_chars_per_month
+    )
+    used_today = repo.get_daily_vertex_call_count()
+
+    print(f"\n=== Jarvis Monthly Cost Report ({summary['year_month']}) ===")
+    print(f"Total Commands          : {summary['total_interactions']}")
+    print(f"Vertex AI Calls (Month) : {summary['vertex_calls']}")
+    print(f"Vertex AI Calls (Today) : {used_today} / {settings.vertex_daily_cap}")
+    print(
+        "Vertex Tokens           : "
+        f"in={summary['total_input_tokens']} | out={summary['total_output_tokens']} | "
+        f"thought={summary['total_thought_tokens']} | cached={summary['total_cached_tokens']}"
+    )
+    print(
+        f"Chirp 3: HD Chars Used  : {summary['tts_chars_used']:,} / "
+        f"{summary['chirp_free_tier_limit']:,} "
+        f"(remaining: {summary['chirp_free_tier_remaining']:,})"
+    )
+    print(
+        f"Total Spend             : ₹{summary['total_cost_inr']:.4f} "
+        f"(${summary['total_cost_usd']:.6f} @ ₹{settings.usd_to_inr:.2f}/USD)"
+    )
+
+
+def process_transcript(
+    *,
+    transcript: str,
+    stt_ms: float,
+    wake_label: str,
+    repo: JarvisRepository,
+    brain: VertexBrainClient,
+    tts: ChirpTTS,
+    mic_stream: SingleAudioStream | None = None,
+) -> None:
+    """Route a single transcript through Vertex AI + Chirp 3: HD TTS and log telemetry."""
+    route = "vertex_ai"
+    interaction_id = repo.log_interaction(
+        raw_transcript=transcript,
+        route=route,
+        status="ok",
+        latency_ms=stt_ms,
+    )
+
+    try:
+        brain_resp = brain.generate_reply(transcript, interaction_id=interaction_id)
+        tts_res = tts.speak(
+            brain_resp.text,
+            interaction_id=interaction_id,
+            mic_stream=mic_stream,
+        )
+        response_latency_ms = stt_ms + brain_resp.latency_ms + tts_res.first_audio_ms
+        total_cost_inr = brain_resp.cost_inr + tts_res.cost_inr
+
+        repo.update_interaction(
+            interaction_id,
+            status="ok",
+            latency_ms=round(response_latency_ms, 2),
+        )
+
+        print(
+            f"[WAKE: {wake_label}] -> "
+            f"[TRANSCRIPT: {transcript!r}] -> "
+            f"[ROUTE: {route}] -> "
+            f"[RESPONSE: {brain_resp.text!r}] -> "
+            f"[LATENCY {response_latency_ms:.0f} ms "
+            f"(stt={stt_ms:.0f}ms, brain={brain_resp.latency_ms:.0f}ms, "
+            f"tts_first_audio={tts_res.first_audio_ms:.0f}ms)] -> "
+            f"[COST ₹{total_cost_inr:.4f}]"
+        )
+        print(
+            f"  Tokens: in={brain_resp.input_tokens}, out={brain_resp.output_tokens}, "
+            f"thought={brain_resp.thought_tokens} | "
+            f"Chirp 3: HD chars={tts_res.chars_used} "
+            f"(monthly remaining: {tts_res.free_tier_remaining:,} / "
+            f"{tts.free_tier_limit:,})"
+        )
+    except DailyCapExceededError as exc:
+        err_msg = str(exc)
+        repo.update_interaction(
+            interaction_id,
+            status="error",
+            error_message=err_msg,
+            latency_ms=round(stt_ms, 2),
+        )
+        print(f"[WAKE: {wake_label}] -> [TRANSCRIPT: {transcript!r}] -> [ERROR: {err_msg}]")
+        try:
+            tts.speak(
+                "Daily Vertex AI request cap reached. Please review your limit.",
+                interaction_id=interaction_id,
+                mic_stream=mic_stream,
+            )
+        except Exception:
+            pass
+    except Exception as exc:
+        err_msg = f"{type(exc).__name__}: {exc}"
+        repo.update_interaction(
+            interaction_id,
+            status="error",
+            error_message=err_msg,
+            latency_ms=round(stt_ms, 2),
+        )
+        print(f"[WAKE: {wake_label}] -> [TRANSCRIPT: {transcript!r}] -> [ERROR: {err_msg}]")
+        try:
+            tts.speak(
+                "I encountered an error processing that request.",
+                interaction_id=interaction_id,
+                mic_stream=mic_stream,
+            )
+        except Exception:
+            pass
+
+
+def run_voice_loop(
+    *,
+    settings: Settings,
+    repo: JarvisRepository,
+    brain: VertexBrainClient,
+    tts: ChirpTTS,
+    max_turns: int = 0,
+) -> int:
+    """Run the single-stream offline wake-word -> STT -> Vertex AI -> TTS loop."""
+    print(f"Loading Faster-Whisper ({settings.stt_model}, device={settings.stt_device}, {settings.stt_compute_type})...")
+    stt = SpeechToText(
+        model_name=settings.stt_model,
+        device=settings.stt_device,
+        compute_type=settings.stt_compute_type,
+    )
+    stt.warmup()
+
+    turns = 0
+    with SingleAudioStream(
+        sample_rate=settings.audio_sample_rate,
+        channels=settings.audio_channels,
+    ) as mic_stream:
+        wake_session = WakeWordSession(
+            mic_stream,
+            engine=settings.wake_word_engine,
+            picovoice_access_key=settings.picovoice_access_key,
+            sensitivity=settings.wake_word_sensitivity,
+            vad_silence_timeout_s=settings.vad_silence_timeout_s,
+            max_utterance_seconds=settings.max_utterance_seconds,
+        )
+        print(
+            f"Jarvis Phase 1 ready | wake_engine={wake_session.engine_name} | "
+            f"model={settings.vertex_model} (thinking=minimal) | voice={settings.tts_voice_name}"
+        )
+        print("Listening for wake word... Press Ctrl+C to exit.\n")
+
+        try:
+            while max_turns <= 0 or turns < max_turns:
+                detected = wake_session.wait_for_wake_word()
+                if not detected:
+                    break
+
+                audio_f32 = wake_session.capture_utterance()
+                if audio_f32.size == 0:
+                    print(f"[WAKE: {wake_session.engine_name}] -> [NO SPEECH CAPTURED]")
+                    continue
+
+                transcript, stt_ms = stt.transcribe(audio_f32)
+                if not transcript:
+                    print(f"[WAKE: {wake_session.engine_name}] -> [EMPTY TRANSCRIPT]")
+                    continue
+
+                turns += 1
+                process_transcript(
+                    transcript=transcript,
+                    stt_ms=stt_ms,
+                    wake_label=wake_session.engine_name,
+                    repo=repo,
+                    brain=brain,
+                    tts=tts,
+                    mic_stream=mic_stream,
+                )
+        except KeyboardInterrupt:
+            print("\nStopping Jarvis Phase 1 CLI loop.")
+        finally:
+            wake_session.close()
+
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Jarvis v1 Phase 1 CLI Voice Harness")
+    parser.add_argument(
+        "--cost-report",
+        action="store_true",
+        help="Print monthly commands, INR spent, and Chirp 3: HD characters used, then exit",
+    )
+    parser.add_argument(
+        "--max-turns",
+        type=int,
+        default=0,
+        help="Stop automatically after N voice turns (0 = run continuously until Ctrl+C)",
+    )
+    parser.add_argument(
+        "--text",
+        type=str,
+        default=None,
+        help="Run a single non-mic text prompt through Vertex AI + Chirp 3: HD TTS and exit",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    settings = load_settings()
+    repo = JarvisRepository(settings.db_path)
+
+    if args.cost_report:
+        print_cost_report(repo, settings)
+        return 0
+
+    breaker = DailyCircuitBreaker(repo, daily_cap=settings.vertex_daily_cap)
+    brain = VertexBrainClient(
+        repository=repo,
+        circuit_breaker=breaker,
+        project_id=settings.google_cloud_project,
+        location=settings.google_cloud_location,
+        model=settings.vertex_model,
+        fx_rate_inr=settings.usd_to_inr,
+        input_usd_per_1m=settings.vertex_input_usd_per_1m,
+        output_usd_per_1m=settings.vertex_output_usd_per_1m,
+        cached_usd_per_1m=settings.vertex_cached_usd_per_1m,
+    )
+    tts = ChirpTTS(
+        repository=repo,
+        voice_name=settings.tts_voice_name,
+        fx_rate_inr=settings.usd_to_inr,
+        free_tier_limit=settings.chirp_free_tier_chars_per_month,
+    )
+
+    if args.text is not None:
+        process_transcript(
+            transcript=args.text,
+            stt_ms=0.0,
+            wake_label="cli-text",
+            repo=repo,
+            brain=brain,
+            tts=tts,
+            mic_stream=None,
+        )
+        return 0
+
+    return run_voice_loop(
+        settings=settings,
+        repo=repo,
+        brain=brain,
+        tts=tts,
+        max_turns=args.max_turns,
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

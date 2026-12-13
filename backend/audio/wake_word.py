@@ -1,0 +1,259 @@
+"""Offline wake-word listener, chime playback, and VAD utterance capture."""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections import deque
+from typing import Protocol
+
+import numpy as np
+import sounddevice as sd
+
+from backend.audio.stream import SingleAudioStream
+
+logger = logging.getLogger(__name__)
+
+
+def play_wake_chime(sample_rate: int = 24000) -> None:
+    """Play a brief, non-blocking-safe local confirmation chime in memory."""
+    t1 = np.linspace(0.0, 0.065, int(sample_rate * 0.065), endpoint=False, dtype=np.float32)
+    t2 = np.linspace(0.0, 0.095, int(sample_rate * 0.095), endpoint=False, dtype=np.float32)
+    fade1 = np.hanning(len(t1) * 2)[: len(t1)].astype(np.float32)
+    fade2 = np.linspace(1.0, 0.0, len(t2), dtype=np.float32)
+    tone1 = 0.16 * np.sin(2.0 * np.pi * 587.33 * t1) * fade1  # D5
+    tone2 = 0.18 * np.sin(2.0 * np.pi * 880.00 * t2) * fade2  # A5
+    chime = np.concatenate([tone1, tone2]).astype(np.float32)
+    sd.play(chime, samplerate=sample_rate, blocking=True)
+
+
+class _WakeEngine(Protocol):
+    name: str
+    chunk_samples: int
+
+    def process_chunk(self, pcm_int16: np.ndarray) -> bool:
+        ...
+
+    def reset(self) -> None:
+        ...
+
+    def close(self) -> None:
+        ...
+
+
+class _OpenWakeWordEngine:
+    """Offline openWakeWord detector using the built-in hey_jarvis ONNX model."""
+
+    def __init__(self, threshold: float = 0.5) -> None:
+        import openwakeword.utils
+        from openwakeword.model import Model
+
+        self.threshold = threshold
+        self.chunk_samples = 1280  # 80 ms @ 16 kHz
+        self.name = "openwakeword:hey_jarvis"
+
+        try:
+            self._model = Model(
+                wakeword_models=["hey_jarvis"],
+                inference_framework="onnx",
+                vad_threshold=0.45,
+            )
+        except Exception:
+            openwakeword.utils.download_models(model_names=["hey_jarvis"])
+            self._model = Model(
+                wakeword_models=["hey_jarvis"],
+                inference_framework="onnx",
+                vad_threshold=0.45,
+            )
+        self._cooldown_until = 0.0
+
+    def process_chunk(self, pcm_int16: np.ndarray) -> bool:
+        now = time.monotonic()
+        scores = self._model.predict(pcm_int16)
+        if now < self._cooldown_until:
+            return False
+        score = float(scores.get("hey_jarvis", 0.0))
+        if score >= self.threshold:
+            self._cooldown_until = now + 1.5
+            self._model.reset()
+            return True
+        return False
+
+    def reset(self) -> None:
+        self._model.reset()
+
+    def close(self) -> None:
+        pass
+
+
+class _PorcupineEngine:
+    """Offline Picovoice Porcupine detector for the exact 'Jarvis' keyword."""
+
+    def __init__(self, access_key: str, sensitivity: float = 0.5) -> None:
+        import pvporcupine
+
+        self._porcupine = pvporcupine.create(
+            access_key=access_key,
+            keywords=["jarvis"],
+            sensitivities=[sensitivity],
+        )
+        self.chunk_samples = int(self._porcupine.frame_length)
+        self.name = "porcupine:jarvis"
+
+    def process_chunk(self, pcm_int16: np.ndarray) -> bool:
+        keyword_index = self._porcupine.process(pcm_int16.tolist())
+        return keyword_index >= 0
+
+    def reset(self) -> None:
+        pass
+
+    def close(self) -> None:
+        self._porcupine.delete()
+
+
+def _create_wake_engine(
+    engine: str,
+    picovoice_access_key: str | None,
+    sensitivity: float,
+) -> _WakeEngine:
+    resolved = engine
+    if resolved == "auto":
+        resolved = "porcupine" if picovoice_access_key else "openwakeword"
+
+    if resolved == "porcupine":
+        if not picovoice_access_key:
+            raise ValueError(
+                "WAKE_WORD_ENGINE='porcupine' requires PICOVOICE_ACCESS_KEY to be set"
+            )
+        return _PorcupineEngine(access_key=picovoice_access_key, sensitivity=sensitivity)
+
+    if resolved == "openwakeword":
+        return _OpenWakeWordEngine(threshold=sensitivity)
+
+    raise ValueError(f"Unsupported wake word engine: {engine!r}")
+
+
+class WakeWordSession:
+    """Shares one SingleAudioStream between wake-word detection and VAD utterance capture."""
+
+    def __init__(
+        self,
+        stream: SingleAudioStream,
+        *,
+        engine: str = "auto",
+        picovoice_access_key: str | None = None,
+        sensitivity: float = 0.5,
+        vad_silence_timeout_s: float = 1.3,
+        max_utterance_seconds: float = 15.0,
+        speech_start_timeout_s: float = 5.0,
+    ) -> None:
+        from openwakeword.vad import VAD
+
+        self.stream = stream
+        self.detector = _create_wake_engine(engine, picovoice_access_key, sensitivity)
+        self.vad = VAD()
+        self.vad_frame_samples = 480  # 30 ms @ 16 kHz
+        self.vad_silence_timeout_s = vad_silence_timeout_s
+        self.max_utterance_seconds = max_utterance_seconds
+        self.speech_start_timeout_s = speech_start_timeout_s
+
+    @property
+    def engine_name(self) -> str:
+        return self.detector.name
+
+    def wait_for_wake_word(self, stop_check: object = None) -> bool:
+        """Block until the wake word is detected on the shared stream, or stop_check returns True."""
+        chunk_size = self.detector.chunk_samples
+        acc = np.empty(0, dtype=np.int16)
+        self.detector.reset()
+
+        while True:
+            if callable(stop_check) and stop_check():
+                return False
+
+            frame = self.stream.read_frame(timeout=0.25)
+            if frame is None:
+                continue
+
+            acc = np.concatenate([acc, frame]) if acc.size else frame
+            while acc.shape[0] >= chunk_size:
+                chunk = acc[:chunk_size]
+                acc = acc[chunk_size:]
+                if self.detector.process_chunk(chunk):
+                    del acc
+                    return True
+
+    def capture_utterance(self) -> np.ndarray:
+        """Play wake chime, then capture a single spoken command until VAD silence timeout.
+
+        Returns 1D float32 audio in [-1.0, 1.0] (or empty array if no speech detected).
+        """
+        self.stream.mute_input()
+        try:
+            play_wake_chime()
+        finally:
+            self.stream.unmute_input()
+
+        self.vad.reset_states()
+        vad_chunk = self.vad_frame_samples
+        acc = np.empty(0, dtype=np.int16)
+
+        # Keep a tiny 300ms pre-speech buffer so initial consonants aren't clipped
+        pre_speech_chunks: deque[np.ndarray] = deque(maxlen=10)
+        captured_chunks: list[np.ndarray] = []
+
+        speech_started = False
+        start_time = time.monotonic()
+        last_speech_time = start_time
+
+        try:
+            while True:
+                now = time.monotonic()
+                if now - start_time >= self.max_utterance_seconds:
+                    break
+                if not speech_started and (now - start_time) >= self.speech_start_timeout_s:
+                    break
+                if speech_started and (now - last_speech_time) >= self.vad_silence_timeout_s:
+                    break
+
+                frame = self.stream.read_frame(timeout=0.15)
+                if frame is None:
+                    continue
+
+                acc = np.concatenate([acc, frame]) if acc.size else frame
+                while acc.shape[0] >= vad_chunk:
+                    chunk = acc[:vad_chunk]
+                    acc = acc[vad_chunk:]
+
+                    vad_score = float(self.vad.predict(chunk, frame_size=vad_chunk))
+                    rms = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
+                    is_speech = vad_score >= 0.45 and rms >= 120.0
+
+                    if not speech_started:
+                        pre_speech_chunks.append(chunk)
+                        if is_speech:
+                            speech_started = True
+                            last_speech_time = time.monotonic()
+                            captured_chunks.extend(pre_speech_chunks)
+                            pre_speech_chunks.clear()
+                    else:
+                        captured_chunks.append(chunk)
+                        if is_speech:
+                            last_speech_time = time.monotonic()
+
+            if not captured_chunks:
+                return np.empty(0, dtype=np.float32)
+
+            pcm = np.concatenate(captured_chunks)
+            audio_f32 = (pcm.astype(np.float32) / 32768.0).copy()
+            pcm.fill(0)
+            del pcm
+            return audio_f32
+        finally:
+            captured_chunks.clear()
+            pre_speech_chunks.clear()
+            del acc
+            self.stream.clear_buffers()
+
+    def close(self) -> None:
+        self.detector.close()
