@@ -1,0 +1,76 @@
+"""SQLite schema definition and connection helpers for Jarvis v1."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS interactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    raw_transcript TEXT NOT NULL,
+    route TEXT NOT NULL CHECK (route IN ('local_fast_path', 'vertex_ai')),
+    tool_name TEXT,
+    status TEXT NOT NULL CHECK (status IN ('ok', 'error', 'unsupported', 'needs_confirmation')),
+    error_message TEXT,
+    latency_ms REAL NOT NULL DEFAULT 0.0
+);
+
+CREATE TABLE IF NOT EXISTS workspaces (
+    alias TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    open_in_background INTEGER NOT NULL DEFAULT 1 CHECK (open_in_background IN (0, 1))
+);
+
+CREATE TABLE IF NOT EXISTS cost_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    interaction_id INTEGER REFERENCES interactions(id) ON DELETE CASCADE,
+    service TEXT NOT NULL CHECK (service IN ('vertex_ai', 'cloud_tts')),
+    model_or_voice TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    thought_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    tts_chars INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    cost_inr REAL NOT NULL DEFAULT 0.0,
+    fx_rate_inr REAL NOT NULL DEFAULT 86.50
+);
+
+CREATE INDEX IF NOT EXISTS idx_interactions_timestamp
+    ON interactions(timestamp);
+
+CREATE INDEX IF NOT EXISTS idx_cost_ledger_timestamp
+    ON cost_ledger(timestamp);
+
+CREATE INDEX IF NOT EXISTS idx_cost_ledger_interaction_id
+    ON cost_ledger(interaction_id);
+"""
+
+
+def get_connection(db_path: Path | str) -> sqlite3.Connection:
+    """Open a SQLite connection configured with WAL mode, foreign keys, and busy_timeout."""
+    target = str(db_path)
+    if target != ":memory:":
+        Path(target).parent.mkdir(parents=True, exist_ok=True)
+
+    conn = sqlite3.connect(target, timeout=5.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA busy_timeout = 5000;")
+    conn.execute("PRAGMA synchronous = NORMAL;")
+    return conn
+
+
+def init_db(db_path: Path | str) -> Path:
+    """Initialize all SQLite tables and indexes; returns the resolved database path."""
+    conn = get_connection(db_path)
+    try:
+        conn.executescript(SCHEMA_SQL)
+        conn.commit()
+    finally:
+        conn.close()
+    return Path(db_path) if str(db_path) != ":memory:" else Path(":memory:")

@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Environment & Secrets
+.env
+*.pem
+*.json.bak
+service-account*.json
+
+# Local SQLite database & WAL files (privacy: never commit transcripts/paths/logs)
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.sqlite*
+
+# Logs & OS artifacts
+logs/
+*.log
+.DS_Store
+Thumbs.db

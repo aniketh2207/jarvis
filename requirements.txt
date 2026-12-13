@@ -1,0 +1,11 @@
+# Phase 0: Core configuration, DB, hardware probe, and GCP SDKs
+python-dotenv>=1.0.1
+faster-whisper>=1.1.0
+nvidia-cublas-cu12
+nvidia-cudnn-cu12
+sounddevice>=0.5.0
+numpy>=1.26.0
+google-genai>=1.0.0
+google-cloud-texttospeech>=2.21.0
+google-auth>=2.35.0
+pytest>=8.3.0

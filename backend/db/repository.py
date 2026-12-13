@@ -1,0 +1,315 @@
+"""CRUD and cost/usage rollup repository for Jarvis v1 SQLite database."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from backend.config import CHIRP_FREE_TIER_CHARS_PER_MONTH
+from backend.db.schema import get_connection, init_db
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def _current_utc_year_month() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m")
+
+
+def _current_utc_date() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+class JarvisRepository:
+    """Thread-safe per-call SQLite repository for interactions, workspaces, and cost_ledger."""
+
+    def __init__(self, db_path: Path | str) -> None:
+        self.db_path = db_path
+        init_db(self.db_path)
+
+    # ------------------------------------------------------------------
+    # Interactions
+    # ------------------------------------------------------------------
+    def log_interaction(
+        self,
+        *,
+        raw_transcript: str,
+        route: str,
+        status: str,
+        tool_name: str | None = None,
+        error_message: str | None = None,
+        latency_ms: float = 0.0,
+        timestamp: str | None = None,
+    ) -> int:
+        """Insert an interaction row and return its auto-incremented ID."""
+        ts = timestamp or _utc_now_iso()
+        conn = get_connection(self.db_path)
+        try:
+            cursor = conn.execute(
+                """
+                INSERT INTO interactions (
+                    timestamp, raw_transcript, route, tool_name, status, error_message, latency_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (ts, raw_transcript, route, tool_name, status, error_message, latency_ms),
+            )
+            conn.commit()
+            assert cursor.lastrowid is not None
+            return int(cursor.lastrowid)
+        finally:
+            conn.close()
+
+    def get_interaction(self, interaction_id: int) -> dict[str, Any] | None:
+        """Fetch a single interaction record by ID."""
+        conn = get_connection(self.db_path)
+        try:
+            row = conn.execute(
+                "SELECT * FROM interactions WHERE id = ?",
+                (interaction_id,),
+            ).fetchone()
+            return dict(row) if row is not None else None
+        finally:
+            conn.close()
+
+    def list_recent_interactions(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Return the most recent interactions ordered newest-first."""
+        conn = get_connection(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT * FROM interactions ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------------
+    # Workspaces
+    # ------------------------------------------------------------------
+    def upsert_workspace(
+        self,
+        *,
+        alias: str,
+        path: str,
+        open_in_background: bool = True,
+    ) -> None:
+        """Create or update an allowlisted workspace alias."""
+        normalized_alias = alias.strip().lower()
+        if not normalized_alias:
+            raise ValueError("Workspace alias cannot be empty")
+        conn = get_connection(self.db_path)
+        try:
+            conn.execute(
+                """
+                INSERT INTO workspaces (alias, path, open_in_background)
+                VALUES (?, ?, ?)
+                ON CONFLICT(alias) DO UPDATE SET
+                    path = excluded.path,
+                    open_in_background = excluded.open_in_background
+                """,
+                (normalized_alias, path, 1 if open_in_background else 0),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def get_workspace(self, alias: str) -> dict[str, Any] | None:
+        """Lookup a workspace by case-insensitive alias."""
+        normalized_alias = alias.strip().lower()
+        conn = get_connection(self.db_path)
+        try:
+            row = conn.execute(
+                "SELECT * FROM workspaces WHERE alias = ?",
+                (normalized_alias,),
+            ).fetchone()
+            return dict(row) if row is not None else None
+        finally:
+            conn.close()
+
+    def list_workspaces(self) -> list[dict[str, Any]]:
+        """List all registered workspaces ordered by alias."""
+        conn = get_connection(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT * FROM workspaces ORDER BY alias ASC"
+            ).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            conn.close()
+
+    def delete_workspace(self, alias: str) -> bool:
+        """Delete a workspace alias; returns True if a row was removed."""
+        normalized_alias = alias.strip().lower()
+        conn = get_connection(self.db_path)
+        try:
+            cursor = conn.execute(
+                "DELETE FROM workspaces WHERE alias = ?",
+                (normalized_alias,),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------------
+    # Cost Ledger & Rollup Queries
+    # ------------------------------------------------------------------
+    @staticmethod
+    def calculate_tts_cost(
+        *,
+        tts_chars: int,
+        monthly_chars_used_before: int,
+        fx_rate_inr: float,
+        free_tier_limit: int = CHIRP_FREE_TIER_CHARS_PER_MONTH,
+        rate_per_million_usd: float = 30.0,
+    ) -> tuple[float, float]:
+        """Compute (cost_usd, cost_inr) for Chirp 3: HD respecting the 1M chars/month free tier."""
+        if tts_chars <= 0:
+            return (0.0, 0.0)
+        remaining_free = max(0, free_tier_limit - max(0, monthly_chars_used_before))
+        billable_chars = max(0, tts_chars - remaining_free)
+        if billable_chars == 0:
+            return (0.0, 0.0)
+        cost_usd = (billable_chars / 1_000_000.0) * rate_per_million_usd
+        cost_inr = cost_usd * fx_rate_inr
+        return (round(cost_usd, 8), round(cost_inr, 6))
+
+    def log_cost(
+        self,
+        *,
+        service: str,
+        model_or_voice: str,
+        interaction_id: int | None = None,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        thought_tokens: int = 0,
+        cached_tokens: int = 0,
+        tts_chars: int = 0,
+        cost_usd: float = 0.0,
+        cost_inr: float = 0.0,
+        fx_rate_inr: float = 86.50,
+        timestamp: str | None = None,
+    ) -> int:
+        """Insert a metered cloud call record into `cost_ledger` and return its ID."""
+        ts = timestamp or _utc_now_iso()
+        conn = get_connection(self.db_path)
+        try:
+            cursor = conn.execute(
+                """
+                INSERT INTO cost_ledger (
+                    timestamp, interaction_id, service, model_or_voice,
+                    input_tokens, output_tokens, thought_tokens, cached_tokens,
+                    tts_chars, cost_usd, cost_inr, fx_rate_inr
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ts,
+                    interaction_id,
+                    service,
+                    model_or_voice,
+                    input_tokens,
+                    output_tokens,
+                    thought_tokens,
+                    cached_tokens,
+                    tts_chars,
+                    cost_usd,
+                    cost_inr,
+                    fx_rate_inr,
+                ),
+            )
+            conn.commit()
+            assert cursor.lastrowid is not None
+            return int(cursor.lastrowid)
+        finally:
+            conn.close()
+
+    def get_daily_vertex_call_count(self, utc_date: str | None = None) -> int:
+        """Count Vertex AI calls logged for a given UTC date (YYYY-MM-DD)."""
+        target_date = utc_date or _current_utc_date()
+        conn = get_connection(self.db_path)
+        try:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM cost_ledger
+                WHERE service = 'vertex_ai' AND substr(timestamp, 1, 10) = ?
+                """,
+                (target_date,),
+            ).fetchone()
+            return int(row["cnt"]) if row is not None else 0
+        finally:
+            conn.close()
+
+    def get_monthly_tts_chars(self, year_month: str | None = None) -> int:
+        """Return total Cloud TTS characters used in a given UTC month (YYYY-MM)."""
+        target_month = year_month or _current_utc_year_month()
+        conn = get_connection(self.db_path)
+        try:
+            row = conn.execute(
+                """
+                SELECT COALESCE(SUM(tts_chars), 0) AS total_chars
+                FROM cost_ledger
+                WHERE service = 'cloud_tts' AND substr(timestamp, 1, 7) = ?
+                """,
+                (target_month,),
+            ).fetchone()
+            return int(row["total_chars"]) if row is not None else 0
+        finally:
+            conn.close()
+
+    def get_monthly_summary(
+        self,
+        year_month: str | None = None,
+        chirp_free_tier_limit: int = CHIRP_FREE_TIER_CHARS_PER_MONTH,
+    ) -> dict[str, Any]:
+        """Aggregate monthly interactions, INR/USD spend, tokens, and Chirp 3: HD free-tier status."""
+        target_month = year_month or _current_utc_year_month()
+        conn = get_connection(self.db_path)
+        try:
+            interactions_row = conn.execute(
+                """
+                SELECT COUNT(*) AS total_interactions
+                FROM interactions
+                WHERE substr(timestamp, 1, 7) = ?
+                """,
+                (target_month,),
+            ).fetchone()
+
+            ledger_row = conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(CASE WHEN service = 'vertex_ai' THEN 1 ELSE 0 END), 0) AS vertex_calls,
+                    COALESCE(SUM(CASE WHEN service = 'cloud_tts' THEN 1 ELSE 0 END), 0) AS tts_calls,
+                    COALESCE(SUM(input_tokens), 0) AS total_input_tokens,
+                    COALESCE(SUM(output_tokens), 0) AS total_output_tokens,
+                    COALESCE(SUM(thought_tokens), 0) AS total_thought_tokens,
+                    COALESCE(SUM(cached_tokens), 0) AS total_cached_tokens,
+                    COALESCE(SUM(tts_chars), 0) AS tts_chars_used,
+                    COALESCE(SUM(cost_usd), 0.0) AS total_cost_usd,
+                    COALESCE(SUM(cost_inr), 0.0) AS total_cost_inr
+                FROM cost_ledger
+                WHERE substr(timestamp, 1, 7) = ?
+                """,
+                (target_month,),
+            ).fetchone()
+
+            tts_chars_used = int(ledger_row["tts_chars_used"])
+            return {
+                "year_month": target_month,
+                "total_interactions": int(interactions_row["total_interactions"]),
+                "vertex_calls": int(ledger_row["vertex_calls"]),
+                "tts_calls": int(ledger_row["tts_calls"]),
+                "total_input_tokens": int(ledger_row["total_input_tokens"]),
+                "total_output_tokens": int(ledger_row["total_output_tokens"]),
+                "total_thought_tokens": int(ledger_row["total_thought_tokens"]),
+                "total_cached_tokens": int(ledger_row["total_cached_tokens"]),
+                "tts_chars_used": tts_chars_used,
+                "chirp_free_tier_limit": chirp_free_tier_limit,
+                "chirp_free_tier_remaining": max(0, chirp_free_tier_limit - tts_chars_used),
+                "total_cost_usd": round(float(ledger_row["total_cost_usd"]), 8),
+                "total_cost_inr": round(float(ledger_row["total_cost_inr"]), 6),
+            }
+        finally:
+            conn.close()
