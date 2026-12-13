@@ -13,3 +13,9 @@ pytest>=8.3.0
 # Phase 1: Offline Wake Word & VAD
 openwakeword>=0.6.0
 pvporcupine>=3.0.0
+
+# Phase 2: Windows System Tools
+pycaw>=20240210
+screen-brightness-control>=0.24.0
+psutil>=6.0.0
+pywin32>=306

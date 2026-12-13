@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import google.auth
 from google import genai
@@ -16,6 +16,9 @@ from google.genai.errors import ClientError
 from backend.brain.circuit_breaker import DailyCircuitBreaker
 from backend.db.repository import JarvisRepository
 
+if TYPE_CHECKING:
+    from backend.brain.tool_registry import ToolExecutor
+
 logger = logging.getLogger(__name__)
 
 JARVIS_BASE_INSTRUCTION = (
@@ -23,9 +26,9 @@ JARVIS_BASE_INSTRUCTION = (
     "Always end your response with 'sir'. "
     "Keep every reply crisp and natural for spoken audio—typically one or two short sentences, "
     "with plain text only (no markdown, bullets, asterisks, or emojis). "
-    "Never claim you changed any system setting, opened any app, or ran any local tool unless a tool "
-    "explicitly returned status 'ok'; in this Phase 1 voice check mode, local OS tools are not "
-    "connected yet, so say so honestly if asked to perform a Windows action."
+    "You may only claim a system action succeeded if the corresponding tool returned status 'ok'. "
+    "If any tool returns status 'error', 'unsupported', or 'needs_confirmation', report that "
+    "exact reason or confirmation prompt honestly without fabricating success."
 )
 
 JARVIS_PHASE1_SYSTEM_INSTRUCTION = (
@@ -81,6 +84,9 @@ class BrainResponse:
     cost_usd: float
     cost_inr: float
     latency_ms: float
+    tool_names: tuple[str, ...] = field(default_factory=tuple)
+    final_status: str = "ok"
+    error_message: str | None = None
 
 
 class VertexBrainClient:
@@ -98,6 +104,7 @@ class VertexBrainClient:
         input_usd_per_1m: float = 0.30,
         output_usd_per_1m: float = 2.50,
         cached_usd_per_1m: float = 0.075,
+        tool_executor: ToolExecutor | None = None,
         client: Any | None = None,
     ) -> None:
         self.repository = repository
@@ -108,6 +115,7 @@ class VertexBrainClient:
         self.input_usd_per_1m = input_usd_per_1m
         self.output_usd_per_1m = output_usd_per_1m
         self.cached_usd_per_1m = cached_usd_per_1m
+        self.tool_executor = tool_executor
         self._use_low_fallback = False
 
         if client is not None:
@@ -149,6 +157,50 @@ class VertexBrainClient:
         cost_inr = cost_usd * self.fx_rate_inr
         return (round(cost_usd, 8), round(cost_inr, 6))
 
+    def _call_model(
+        self,
+        contents: Any,
+        system_prompt: str,
+    ) -> Any:
+        tools = [self.tool_executor.gemini_tool] if self.tool_executor is not None else None
+
+        def _build_config(level: types.ThinkingLevel, max_tokens: int) -> types.GenerateContentConfig:
+            kwargs: dict[str, Any] = {
+                "system_instruction": system_prompt,
+                "thinking_config": types.ThinkingConfig(thinking_level=level),
+                "temperature": 0.3,
+                "max_output_tokens": max_tokens,
+            }
+            if tools is not None:
+                kwargs["tools"] = tools
+            return types.GenerateContentConfig(**kwargs)
+
+        if self._use_low_fallback:
+            return self._client.models.generate_content(
+                model=self.model,
+                contents=contents,
+                config=_build_config(types.ThinkingLevel.LOW, 512),
+            )
+        try:
+            return self._client.models.generate_content(
+                model=self.model,
+                contents=contents,
+                config=_build_config(types.ThinkingLevel.MINIMAL, 256),
+            )
+        except ClientError as exc:
+            if "thinking_level MINIMAL is not supported" not in str(exc):
+                raise
+            logger.warning(
+                "Model %s does not support thinking_level=MINIMAL; switching session to LOW",
+                self.model,
+            )
+            self._use_low_fallback = True
+            return self._client.models.generate_content(
+                model=self.model,
+                contents=contents,
+                config=_build_config(types.ThinkingLevel.LOW, 512),
+            )
+
     def generate_reply(
         self,
         transcript: str,
@@ -156,90 +208,115 @@ class VertexBrainClient:
         interaction_id: int | None = None,
         include_salutation: bool = True,
     ) -> BrainResponse:
-        """Send a transcript to Vertex AI with thinking_level=minimal."""
+        """Send a transcript to Vertex AI with thinking_level=minimal and execute any tool calls."""
         cleaned = transcript.strip()
         if not cleaned:
             raise ValueError("Cannot query Vertex AI with an empty transcript")
 
-        self.circuit_breaker.check_allowed()
-
         system_prompt = build_system_instruction(include_salutation=include_salutation)
+        contents: Any = cleaned
 
-        def _build_config(level: types.ThinkingLevel, max_tokens: int) -> types.GenerateContentConfig:
-            return types.GenerateContentConfig(
-                system_instruction=system_prompt,
-                thinking_config=types.ThinkingConfig(thinking_level=level),
-                temperature=0.3,
-                max_output_tokens=max_tokens,
-            )
+        total_in = 0
+        total_out = 0
+        total_thought = 0
+        total_cached = 0
+        total_cost_usd = 0.0
+        total_cost_inr = 0.0
+        tools_called: list[str] = []
+        last_tool_status = "ok"
+        last_tool_error: str | None = None
 
         t0 = time.perf_counter()
-        if self._use_low_fallback:
-            response = self._client.models.generate_content(
-                model=self.model,
-                contents=cleaned,
-                config=_build_config(types.ThinkingLevel.LOW, 512),
-            )
-        else:
-            try:
-                response = self._client.models.generate_content(
-                    model=self.model,
-                    contents=cleaned,
-                    config=_build_config(types.ThinkingLevel.MINIMAL, 256),
-                )
-            except ClientError as exc:
-                if "thinking_level MINIMAL is not supported" not in str(exc):
-                    raise
-                logger.warning(
-                    "Model %s does not support thinking_level=MINIMAL; switching session to LOW",
-                    self.model,
-                )
-                self._use_low_fallback = True
-                response = self._client.models.generate_content(
-                    model=self.model,
-                    contents=cleaned,
-                    config=_build_config(types.ThinkingLevel.LOW, 512),
-                )
-        latency_ms = (time.perf_counter() - t0) * 1000.0
+        response: Any = None
 
+        for _round in range(4):
+            self.circuit_breaker.check_allowed()
+            response = self._call_model(contents, system_prompt)
+
+            usage = getattr(response, "usage_metadata", None)
+            in_tok = int(getattr(usage, "prompt_token_count", 0) or 0)
+            out_tok = int(getattr(usage, "candidates_token_count", 0) or 0)
+            thought_tok = int(getattr(usage, "thoughts_token_count", 0) or 0)
+            cached_tok = int(getattr(usage, "cached_content_token_count", 0) or 0)
+
+            step_usd, step_inr = self.calculate_cost(
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                thought_tokens=thought_tok,
+                cached_tokens=cached_tok,
+            )
+            self.repository.log_cost(
+                service="vertex_ai",
+                model_or_voice=self.model,
+                interaction_id=interaction_id,
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                thought_tokens=thought_tok,
+                cached_tokens=cached_tok,
+                cost_usd=step_usd,
+                cost_inr=step_inr,
+                fx_rate_inr=self.fx_rate_inr,
+            )
+
+            total_in += in_tok
+            total_out += out_tok
+            total_thought += thought_tok
+            total_cached += cached_tok
+            total_cost_usd += step_usd
+            total_cost_inr += step_inr
+
+            function_calls = getattr(response, "function_calls", None) or []
+            if not function_calls or self.tool_executor is None:
+                break
+
+            if isinstance(contents, str):
+                contents = [types.Content(role="user", parts=[types.Part.from_text(text=contents)])]
+
+            candidates = getattr(response, "candidates", None) or []
+            if candidates and getattr(candidates[0], "content", None) is not None:
+                contents.append(candidates[0].content)
+            else:
+                model_parts = [
+                    types.Part.from_function_call(name=fc.name, args=dict(fc.args or {}))
+                    for fc in function_calls
+                ]
+                contents.append(types.Content(role="model", parts=model_parts))
+
+            tool_response_parts: list[types.Part] = []
+            for fc in function_calls:
+                fc_name = str(fc.name)
+                fc_args = dict(getattr(fc, "args", None) or {})
+                tool_res = self.tool_executor.execute(fc_name, fc_args)
+                tools_called.append(fc_name)
+                status = str(tool_res.get("status", "ok"))
+                last_tool_status = status
+                if status in ("error", "unsupported"):
+                    last_tool_error = str(tool_res.get("message", ""))
+                tool_response_parts.append(
+                    types.Part.from_function_response(name=fc_name, response=tool_res)
+                )
+
+            contents.append(types.Content(role="user", parts=tool_response_parts))
+
+        latency_ms = (time.perf_counter() - t0) * 1000.0
         reply_text = (getattr(response, "text", None) or "").strip()
         if not reply_text:
-            reply_text = "I received your request, sir, though no text response was returned."
-
-        usage = getattr(response, "usage_metadata", None)
-        input_tokens = int(getattr(usage, "prompt_token_count", 0) or 0)
-        output_tokens = int(getattr(usage, "candidates_token_count", 0) or 0)
-        thought_tokens = int(getattr(usage, "thoughts_token_count", 0) or 0)
-        cached_tokens = int(getattr(usage, "cached_content_token_count", 0) or 0)
-
-        cost_usd, cost_inr = self.calculate_cost(
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            thought_tokens=thought_tokens,
-            cached_tokens=cached_tokens,
-        )
-
-        self.repository.log_cost(
-            service="vertex_ai",
-            model_or_voice=self.model,
-            interaction_id=interaction_id,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            thought_tokens=thought_tokens,
-            cached_tokens=cached_tokens,
-            cost_usd=cost_usd,
-            cost_inr=cost_inr,
-            fx_rate_inr=self.fx_rate_inr,
-        )
+            reply_text = (
+                last_tool_error
+                or "I received your request, sir, though no text response was returned."
+            )
 
         return BrainResponse(
             text=reply_text,
             model=self.model,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            thought_tokens=thought_tokens,
-            cached_tokens=cached_tokens,
-            cost_usd=cost_usd,
-            cost_inr=cost_inr,
+            input_tokens=total_in,
+            output_tokens=total_out,
+            thought_tokens=total_thought,
+            cached_tokens=total_cached,
+            cost_usd=round(total_cost_usd, 8),
+            cost_inr=round(total_cost_inr, 6),
             latency_ms=latency_ms,
+            tool_names=tuple(tools_called),
+            final_status=last_tool_status,
+            error_message=last_tool_error,
         )

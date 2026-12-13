@@ -18,9 +18,12 @@ from backend.audio.stt import SpeechToText  # noqa: E402
 from backend.audio.tts import ChirpTTS  # noqa: E402
 from backend.audio.wake_word import WakeWordSession  # noqa: E402
 from backend.brain.circuit_breaker import DailyCapExceededError, DailyCircuitBreaker  # noqa: E402
+from backend.brain.tool_registry import ToolExecutor  # noqa: E402
 from backend.brain.vertex_client import VertexBrainClient, local_salutation  # noqa: E402
 from backend.config import Settings, load_settings  # noqa: E402
 from backend.db.repository import JarvisRepository  # noqa: E402
+from backend.router.fast_path import FastPathRouter  # noqa: E402
+from backend.system_tools.contracts import ConfirmationGate  # noqa: E402
 
 
 def print_cost_report(repo: JarvisRepository, settings: Settings) -> None:
@@ -60,20 +63,72 @@ def process_transcript(
     tts: ChirpTTS,
     mic_stream: SingleAudioStream | None = None,
     include_salutation: bool = True,
+    fast_path: FastPathRouter | None = None,
 ) -> None:
-    """Route a single transcript through local dismissal guard or Vertex AI + Chirp 3: HD TTS."""
-    skip, reason = is_dismissal_or_noise(transcript)
-    if skip and reason == "dismissal":
-        handle_dismissal(
-            transcript=transcript,
-            stt_ms=stt_ms,
-            wake_label=wake_label,
-            repo=repo,
-            tts=tts,
-            mic_stream=mic_stream,
-        )
-        return
+    """Route transcript through confirmation gate, Fast-Path (₹0), or Vertex AI + TTS."""
+    confirmation_active = (
+        fast_path is not None and fast_path.confirmation_gate.get_active() is not None
+    )
 
+    if not confirmation_active:
+        skip, reason = is_dismissal_or_noise(transcript)
+        if skip and reason == "dismissal":
+            handle_dismissal(
+                transcript=transcript,
+                stt_ms=stt_ms,
+                wake_label=wake_label,
+                repo=repo,
+                tts=tts,
+                mic_stream=mic_stream,
+            )
+            return
+
+    # Tier 1: Local Fast-Path Router (₹0, <50 ms)
+    if fast_path is not None:
+        fp_match = fast_path.route(transcript)
+        if fp_match is not None:
+            res = fp_match.result
+            status = str(res.get("status", "ok"))
+            spoken_msg = str(res.get("message", ""))
+            err_msg = spoken_msg if status in ("error", "unsupported") else None
+
+            interaction_id = repo.log_interaction(
+                raw_transcript=transcript,
+                route="local_fast_path",
+                tool_name=fp_match.tool_name,
+                status=status,
+                error_message=err_msg,
+                latency_ms=stt_ms + fp_match.latency_ms,
+            )
+            tts_res = tts.speak(
+                spoken_msg,
+                interaction_id=interaction_id,
+                mic_stream=mic_stream,
+            )
+            total_ms = stt_ms + fp_match.latency_ms + tts_res.first_audio_ms
+            repo.update_interaction(
+                interaction_id,
+                status=status,
+                tool_name=fp_match.tool_name,
+                error_message=err_msg,
+                latency_ms=round(total_ms, 2),
+            )
+            print(
+                f"[WAKE: {wake_label}] -> "
+                f"[TRANSCRIPT: {transcript!r}] -> "
+                f"[ROUTE: local_fast_path ({fp_match.tool_name}, status={status})] -> "
+                f"[RESPONSE: {spoken_msg!r}] -> "
+                f"[LATENCY {total_ms:.0f} ms (stt={stt_ms:.0f}ms, "
+                f"router={fp_match.latency_ms:.1f}ms, tts_first_audio={tts_res.first_audio_ms:.0f}ms)] -> "
+                f"[COST ₹{tts_res.cost_inr:.4f}]"
+            )
+            print(
+                f"  Chirp 3: HD chars={tts_res.chars_used} "
+                f"(monthly remaining: {tts_res.free_tier_remaining:,} / {tts.free_tier_limit:,})"
+            )
+            return
+
+    # Tier 2: Vertex AI Smart Path
     route = "vertex_ai"
     interaction_id = repo.log_interaction(
         raw_transcript=transcript,
@@ -95,17 +150,21 @@ def process_transcript(
         )
         response_latency_ms = stt_ms + brain_resp.latency_ms + tts_res.first_audio_ms
         total_cost_inr = brain_resp.cost_inr + tts_res.cost_inr
+        tools_label = ",".join(brain_resp.tool_names) if brain_resp.tool_names else None
 
         repo.update_interaction(
             interaction_id,
-            status="ok",
+            status=brain_resp.final_status,
+            tool_name=tools_label,
+            error_message=brain_resp.error_message,
             latency_ms=round(response_latency_ms, 2),
         )
 
+        route_tag = f"{route} ({tools_label})" if tools_label else route
         print(
             f"[WAKE: {wake_label}] -> "
             f"[TRANSCRIPT: {transcript!r}] -> "
-            f"[ROUTE: {route}] -> "
+            f"[ROUTE: {route_tag}] -> "
             f"[RESPONSE: {brain_resp.text!r}] -> "
             f"[LATENCY {response_latency_ms:.0f} ms "
             f"(stt={stt_ms:.0f}ms, brain={brain_resp.latency_ms:.0f}ms, "
@@ -418,6 +477,7 @@ def run_voice_loop(
     repo: JarvisRepository,
     brain: VertexBrainClient,
     tts: ChirpTTS,
+    fast_path: FastPathRouter | None = None,
     max_turns: int = 0,
     input_device: int | None = None,
     debug_wake: bool = False,
@@ -506,6 +566,7 @@ def run_voice_loop(
                         tts=tts,
                         mic_stream=mic_stream,
                         include_salutation=cooldown.should_greet(),
+                        fast_path=fast_path,
                     )
                     cooldown.mark_used()
 
@@ -526,20 +587,25 @@ def run_voice_loop(
                         break
 
                     followup_text, followup_stt_ms = stt.transcribe(followup_f32)
-                    skip, reason = is_dismissal_or_noise(followup_text)
-                    if skip:
-                        if reason == "dismissal":
-                            handle_dismissal(
-                                transcript=followup_text,
-                                stt_ms=followup_stt_ms,
-                                repo=repo,
-                                tts=tts,
-                                mic_stream=mic_stream,
-                            )
-                            cooldown.mark_used()
-                        else:
-                            print(f"  [follow-up] {reason} ({followup_text!r}) -> sleep")
-                        break
+                    has_pending_confirm = (
+                        fast_path is not None
+                        and fast_path.confirmation_gate.get_active() is not None
+                    )
+                    if not has_pending_confirm:
+                        skip, reason = is_dismissal_or_noise(followup_text)
+                        if skip:
+                            if reason == "dismissal":
+                                handle_dismissal(
+                                    transcript=followup_text,
+                                    stt_ms=followup_stt_ms,
+                                    repo=repo,
+                                    tts=tts,
+                                    mic_stream=mic_stream,
+                                )
+                                cooldown.mark_used()
+                            else:
+                                print(f"  [follow-up] {reason} ({followup_text!r}) -> sleep")
+                            break
 
                     turns += 1
                     process_transcript(
@@ -551,6 +617,7 @@ def run_voice_loop(
                         tts=tts,
                         mic_stream=mic_stream,
                         include_salutation=False,
+                        fast_path=fast_path,
                     )
                     cooldown.mark_used()
         except KeyboardInterrupt:
@@ -596,6 +663,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print live microphone RMS and wake-word scores while listening",
     )
+    parser.add_argument(
+        "--list-workspaces",
+        action="store_true",
+        help="List registered allowlisted workspaces in SQLite and exit",
+    )
+    parser.add_argument(
+        "--add-workspace",
+        nargs=2,
+        metavar=("ALIAS", "PATH"),
+        default=None,
+        help="Register or update an allowlisted workspace alias and folder path, then exit",
+    )
     return parser
 
 
@@ -603,6 +682,22 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     settings = load_settings()
     repo = JarvisRepository(settings.db_path)
+
+    # Seed default 'jarvis' workspace on first run so workspace_open works out of the box
+    if not repo.list_workspaces():
+        repo.upsert_workspace(alias="jarvis", path=str(PROJECT_ROOT), open_in_background=True)
+
+    if args.add_workspace is not None:
+        alias, path = args.add_workspace
+        repo.upsert_workspace(alias=alias, path=path, open_in_background=True)
+        print(f"Registered workspace '{alias.strip().lower()}' -> {path}")
+        return 0
+
+    if args.list_workspaces:
+        print("\n=== Registered Workspaces ===")
+        for ws in repo.list_workspaces():
+            print(f"  {ws['alias']}: {ws['path']} (bg={bool(ws['open_in_background'])})")
+        return 0
 
     if args.list_devices:
         print_audio_devices()
@@ -612,6 +707,9 @@ def main(argv: list[str] | None = None) -> int:
         print_cost_report(repo, settings)
         return 0
 
+    confirmation_gate = ConfirmationGate()
+    fast_path = FastPathRouter(repository=repo, confirmation_gate=confirmation_gate)
+    tool_executor = ToolExecutor(repository=repo, confirmation_gate=confirmation_gate)
     breaker = DailyCircuitBreaker(repo, daily_cap=settings.vertex_daily_cap)
     brain = VertexBrainClient(
         repository=repo,
@@ -623,6 +721,7 @@ def main(argv: list[str] | None = None) -> int:
         input_usd_per_1m=settings.vertex_input_usd_per_1m,
         output_usd_per_1m=settings.vertex_output_usd_per_1m,
         cached_usd_per_1m=settings.vertex_cached_usd_per_1m,
+        tool_executor=tool_executor,
     )
     tts = ChirpTTS(
         repository=repo,
@@ -640,6 +739,7 @@ def main(argv: list[str] | None = None) -> int:
             brain=brain,
             tts=tts,
             mic_stream=None,
+            fast_path=fast_path,
         )
         return 0
 
@@ -648,6 +748,7 @@ def main(argv: list[str] | None = None) -> int:
         repo=repo,
         brain=brain,
         tts=tts,
+        fast_path=fast_path,
         max_turns=args.max_turns,
         input_device=args.input_device,
         debug_wake=args.debug_wake,
