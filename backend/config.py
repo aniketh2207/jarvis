@@ -94,6 +94,6 @@ def load_settings(env_path: Path | None = None) -> Settings:
         vertex_daily_cap=vertex_daily_cap,
         google_cloud_project=google_cloud_project,
         google_cloud_location=os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1").strip(),
-        vertex_model=os.getenv("VERTEX_MODEL", "gemini-2.5-flash").strip(),
+        vertex_model=os.getenv("VERTEX_MODEL", "gemini-4-hydrogen").strip(),
         tts_voice_name=os.getenv("TTS_VOICE_NAME", "en-GB-Chirp3-HD-Charon").strip(),
     )

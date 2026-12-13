@@ -36,6 +36,7 @@ def test_load_settings_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
     assert settings.usd_to_inr == 86.50
     assert settings.vertex_daily_cap == 100
     assert settings.google_cloud_project is None
+    assert settings.vertex_model == "gemini-4-hydrogen"
     assert settings.chirp_free_tier_chars_per_month == CHIRP_FREE_TIER_CHARS_PER_MONTH
 
 
