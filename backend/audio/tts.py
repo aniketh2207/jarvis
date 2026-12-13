@@ -157,6 +157,8 @@ class ChirpTTS:
                 first_audio_ms = self._play_unary_fallback(cleaned, t0)
         finally:
             if mic_stream is not None:
+                # Allow Bluetooth/speaker room tail to decay before re-enabling mic capture
+                time.sleep(0.25)
                 mic_stream.unmute_input()
 
         latency_ms = (time.perf_counter() - t0) * 1000.0

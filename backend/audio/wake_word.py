@@ -231,11 +231,14 @@ class WakeWordSession:
         vad_chunk = self.vad_frame_samples
         acc = np.empty(0, dtype=np.int16)
 
-        # Keep a tiny 300ms pre-speech buffer so initial consonants aren't clipped
-        pre_speech_chunks: deque[np.ndarray] = deque(maxlen=10)
+        # Keep ~360ms pre-speech buffer so initial consonants aren't clipped
+        pre_speech_chunks: deque[np.ndarray] = deque(maxlen=12)
         captured_chunks: list[np.ndarray] = []
 
         speech_started = False
+        consecutive_speech = 0
+        speech_frame_count = 0
+        last_speech_chunk_idx = 0
         start_time = time.monotonic()
         last_speech_time = start_time
         peak_rms = 0.0
@@ -243,8 +246,7 @@ class WakeWordSession:
 
         # Boost quiet laptop mics when feeding Silero VAD so low-gain int16 speech scores accurately
         preamp_gain = min(16.0, max(1.0, 80.0 / max(self.noise_floor_rms, 5.0)))
-        min_speech_rms = max(18.0, self.noise_floor_rms * 2.5)
-        strong_speech_rms = max(45.0, self.noise_floor_rms * 5.0)
+        min_speech_rms = max(22.0, self.noise_floor_rms * 3.0)
 
         if debug:
             print(
@@ -280,32 +282,43 @@ class WakeWordSession:
                     peak_rms = max(peak_rms, rms)
                     peak_vad = max(peak_vad, vad_score)
 
-                    is_speech = rms >= min_speech_rms and (
-                        vad_score >= 0.25 or rms >= strong_speech_rms
-                    )
+                    # Require both energy above noise floor AND Silero VAD speech agreement
+                    is_speech = rms >= min_speech_rms and vad_score >= 0.30
 
                     if not speech_started:
                         pre_speech_chunks.append(chunk)
                         if is_speech:
-                            speech_started = True
-                            last_speech_time = time.monotonic()
-                            captured_chunks.extend(pre_speech_chunks)
-                            pre_speech_chunks.clear()
+                            consecutive_speech += 1
+                            if consecutive_speech >= 3:
+                                speech_started = True
+                                speech_frame_count = consecutive_speech
+                                last_speech_time = time.monotonic()
+                                captured_chunks.extend(pre_speech_chunks)
+                                pre_speech_chunks.clear()
+                                last_speech_chunk_idx = len(captured_chunks)
+                        else:
+                            consecutive_speech = 0
                     else:
                         captured_chunks.append(chunk)
                         if is_speech:
+                            speech_frame_count += 1
                             last_speech_time = time.monotonic()
+                            last_speech_chunk_idx = len(captured_chunks)
 
             self.last_capture_debug = {
                 "peak_rms": round(peak_rms, 1),
                 "peak_vad": round(peak_vad, 3),
                 "noise_floor": round(self.noise_floor_rms, 1),
+                "speech_frames": float(speech_frame_count),
             }
 
-            if not captured_chunks:
+            # Reject transient noises/taps shorter than ~180 ms (6 frames) of real speech
+            if not captured_chunks or speech_frame_count < 6:
                 return np.empty(0, dtype=np.float32)
 
-            pcm = np.concatenate(captured_chunks)
+            # Trim excess trailing silence while keeping ~240 ms (8 frames) tail padding
+            tail_end = min(len(captured_chunks), last_speech_chunk_idx + 8)
+            pcm = np.concatenate(captured_chunks[:tail_end])
             audio_f32 = (pcm.astype(np.float32) / 32768.0).copy()
             pcm.fill(0)
             del pcm

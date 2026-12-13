@@ -50,15 +50,19 @@ def build_system_instruction(
     *,
     include_salutation: bool = True,
 ) -> str:
-    """Build the Jarvis system instruction, gating time-of-day salutation by cooldown."""
+    """Build the Jarvis system instruction, injecting local time and gating salutation."""
+    current = now or datetime.now()
+    local_time_str = current.strftime("%A, %B %d, %Y at %I:%M %p")
     if include_salutation:
-        greeting = local_salutation(now)
+        greeting = local_salutation(current)
         return (
             f"{JARVIS_BASE_INSTRUCTION} "
+            f"Current local date and time: {local_time_str}. "
             f"Begin your response with '{greeting}', and end with 'sir'."
         )
     return (
         f"{JARVIS_BASE_INSTRUCTION} "
+        f"Current local date and time: {local_time_str}. "
         "Do NOT begin with a time-of-day salutation like 'Good morning', 'Good afternoon', "
         "or 'Good evening'—answer directly, and still end with 'sir'."
     )
