@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 import google.auth
@@ -19,12 +20,30 @@ logger = logging.getLogger(__name__)
 
 JARVIS_PHASE1_SYSTEM_INSTRUCTION = (
     "You are Jarvis, a concise, helpful desktop voice assistant. "
+    "Begin your response with an appropriate time-of-day salutation (such as 'Good morning', "
+    "'Good afternoon', or 'Good evening'), and always end your response with 'sir'. "
     "Keep every reply crisp and natural for spoken audio—typically one or two short sentences, "
     "with plain text only (no markdown, bullets, asterisks, or emojis). "
     "Never claim you changed any system setting, opened any app, or ran any local tool unless a tool "
     "explicitly returned status 'ok'; in this Phase 1 voice check mode, local OS tools are not "
     "connected yet, so say so honestly if asked to perform a Windows action."
 )
+
+
+def local_salutation(now: datetime | None = None) -> str:
+    """Return the appropriate time-of-day salutation for the local hour."""
+    hour = (now or datetime.now()).hour
+    if 5 <= hour < 12:
+        return "Good morning"
+    if 12 <= hour < 17:
+        return "Good afternoon"
+    return "Good evening"
+
+
+def build_system_instruction(now: datetime | None = None) -> str:
+    """Build the Jarvis system instruction including the current local time-of-day salutation."""
+    greeting = local_salutation(now)
+    return f"{JARVIS_PHASE1_SYSTEM_INSTRUCTION} Current local salutation to use: '{greeting}'."
 
 
 @dataclass(frozen=True)
@@ -121,9 +140,11 @@ class VertexBrainClient:
 
         self.circuit_breaker.check_allowed()
 
+        system_prompt = build_system_instruction()
+
         def _build_config(level: types.ThinkingLevel, max_tokens: int) -> types.GenerateContentConfig:
             return types.GenerateContentConfig(
-                system_instruction=JARVIS_PHASE1_SYSTEM_INSTRUCTION,
+                system_instruction=system_prompt,
                 thinking_config=types.ThinkingConfig(thinking_level=level),
                 temperature=0.3,
                 max_output_tokens=max_tokens,

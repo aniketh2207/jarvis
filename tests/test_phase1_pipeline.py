@@ -250,3 +250,16 @@ def test_process_transcript_and_cost_report_cli(
     report_out = capsys.readouterr().out
     assert "Total Commands          : 1" in report_out
     assert "Chirp 3: HD Chars Used  : 24 / 1,000,000" in report_out
+
+
+def test_salutation_and_sir_instruction() -> None:
+    from datetime import datetime
+    from backend.brain.vertex_client import build_system_instruction, local_salutation
+
+    assert local_salutation(datetime(2026, 12, 13, 9, 0)) == "Good morning"
+    assert local_salutation(datetime(2026, 12, 13, 14, 0)) == "Good afternoon"
+    assert local_salutation(datetime(2026, 12, 13, 18, 7)) == "Good evening"
+
+    prompt = build_system_instruction(datetime(2026, 12, 13, 18, 7))
+    assert "Good evening" in prompt
+    assert "'sir'" in prompt
