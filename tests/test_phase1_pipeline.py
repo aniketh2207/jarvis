@@ -332,12 +332,15 @@ def test_is_dismissal_or_noise_filters_zero_cost() -> None:
     from backend.main import is_dismissal_or_noise
 
     assert is_dismissal_or_noise("Thank you.") == (True, "dismissal")
-    assert is_dismissal_or_noise("That's all, thanks") == (False, "")  # multi-phrase falls through unless matched
+    assert is_dismissal_or_noise("That's all, thanks") == (True, "dismissal")
     assert is_dismissal_or_noise("That's all.") == (True, "dismissal")
     assert is_dismissal_or_noise("Go to sleep!") == (True, "dismissal")
     assert is_dismissal_or_noise("uh") == (True, "noise")
     assert is_dismissal_or_noise("ok") == (True, "noise")
     assert is_dismissal_or_noise("Thank you for watching.") == (True, "noise")
+    assert is_dismissal_or_noise("Okay, thank you very much Jarvis!") == (True, "dismissal")
+    assert is_dismissal_or_noise("Alright, that's all for now.") == (True, "dismissal")
+    assert is_dismissal_or_noise("How do I stop a Windows process?") == (False, "")
     assert is_dismissal_or_noise("What time is it?") == (False, "")
     assert is_dismissal_or_noise("Run a voice systems check") == (False, "")
 
@@ -397,3 +400,32 @@ def test_greeting_cooldown_one_hour_and_wake_only_within_window(tmp_path: Path) 
         include_salutation=False,
     )
     assert reply_within == "What can I do for you, sir?"
+
+
+def test_process_transcript_never_calls_vertex_on_dismissal(tmp_path: Path) -> None:
+    repo = JarvisRepository(tmp_path / "jarvis.db")
+    breaker = DailyCircuitBreaker(repo, daily_cap=50)
+    fake_client = _FakeGenAIClient("Should never be called")
+    brain = VertexBrainClient(
+        repository=repo,
+        circuit_breaker=breaker,
+        model="gemini-3.5-flash-lite",
+        client=fake_client,
+    )
+    tts = _FakeTTS(repository=repo)
+
+    process_transcript(
+        transcript="Okay, thank you Jarvis!",
+        stt_ms=100.0,
+        wake_label="openwakeword:hey_jarvis",
+        repo=repo,
+        brain=brain,
+        tts=tts,  # type: ignore[arg-type]
+    )
+
+    assert fake_client.models.calls == []
+    assert tts.spoken == ["Very good, sir. Standing by."]
+    summary = repo.get_monthly_summary()
+    assert summary["vertex_calls"] == 0
+    assert summary["tts_calls"] == 1
+    assert summary["total_cost_inr"] == 0.0

@@ -61,7 +61,19 @@ def process_transcript(
     mic_stream: SingleAudioStream | None = None,
     include_salutation: bool = True,
 ) -> None:
-    """Route a single transcript through Vertex AI + Chirp 3: HD TTS and log telemetry."""
+    """Route a single transcript through local dismissal guard or Vertex AI + Chirp 3: HD TTS."""
+    skip, reason = is_dismissal_or_noise(transcript)
+    if skip and reason == "dismissal":
+        handle_dismissal(
+            transcript=transcript,
+            stt_ms=stt_ms,
+            wake_label=wake_label,
+            repo=repo,
+            tts=tts,
+            mic_stream=mic_stream,
+        )
+        return
+
     route = "vertex_ai"
     interaction_id = repo.log_interaction(
         raw_transcript=transcript,
@@ -146,25 +158,57 @@ def process_transcript(
 DISMISSAL_PHRASES = frozenset({
     "thank you",
     "thanks",
-    "thank you jarvis",
-    "thanks jarvis",
+    "thank you very much",
+    "thank you so much",
+    "thanks a lot",
+    "many thanks",
     "thats all",
     "that is all",
+    "thats all thanks",
+    "thats it",
+    "that is it",
     "no",
     "no thanks",
     "no thank you",
+    "no thats all",
     "nope",
     "nothing",
+    "nothing else",
+    "all good",
+    "all good thanks",
+    "im good",
+    "i am good",
     "never mind",
     "nevermind",
+    "forget it",
     "stop",
     "cancel",
+    "abort",
     "go to sleep",
+    "you can go to sleep",
     "sleep",
+    "sleep mode",
     "bye",
     "goodbye",
+    "goodnight",
+    "good night",
+    "see you",
     "dismiss",
+    "dismissed",
     "stand down",
+})
+
+_DISMISSAL_EDGE_TOKENS = frozenset({
+    "ok",
+    "okay",
+    "alright",
+    "well",
+    "hey",
+    "jarvis",
+    "please",
+    "for",
+    "now",
+    "today",
 })
 
 NOISE_SINGLE_WORDS = frozenset({
@@ -198,7 +242,7 @@ WHISPER_HALLUCINATIONS = frozenset({
 
 
 def is_dismissal_or_noise(transcript: str) -> tuple[bool, str]:
-    """Check locally (₹0) if a follow-up transcript is a dismissal or noise/filler."""
+    """Check locally (₹0) if a transcript is a dismissal or noise/filler."""
     cleaned = re.sub(r"[^\w\s]", "", transcript.lower().replace("'", ""))
     normalized = " ".join(cleaned.split())
     if not normalized or len(normalized) < 3:
@@ -207,9 +251,22 @@ def is_dismissal_or_noise(transcript: str) -> tuple[bool, str]:
         return (True, "dismissal")
     if normalized in WHISPER_HALLUCINATIONS:
         return (True, "noise")
+
     words = normalized.split()
     if len(words) == 1 and words[0] in NOISE_SINGLE_WORDS:
         return (True, "noise")
+
+    # Strip optional polite framing like "okay ... jarvis" / "... for now"
+    trimmed = list(words)
+    while trimmed and trimmed[0] in {"ok", "okay", "alright", "well", "hey", "jarvis"}:
+        trimmed.pop(0)
+    while trimmed and trimmed[-1] in _DISMISSAL_EDGE_TOKENS:
+        if " ".join(trimmed) in DISMISSAL_PHRASES:
+            break
+        trimmed.pop()
+    if trimmed and " ".join(trimmed) in DISMISSAL_PHRASES:
+        return (True, "dismissal")
+
     return (False, "")
 
 
@@ -223,6 +280,7 @@ def handle_dismissal(
     repo: JarvisRepository,
     tts: ChirpTTS,
     mic_stream: SingleAudioStream | None = None,
+    wake_label: str = "follow-up",
 ) -> str:
     """Reply with a predefined ₹0 closing line on dismissal (skips TTS if free tier exhausted)."""
     interaction_id = repo.log_interaction(
@@ -247,7 +305,7 @@ def handle_dismissal(
             latency_ms=round(total_ms, 2),
         )
         print(
-            f"[WAKE: follow-up] -> [TRANSCRIPT: {transcript!r}] -> "
+            f"[WAKE: {wake_label}] -> [TRANSCRIPT: {transcript!r}] -> "
             f"[ROUTE: local_fast_path] -> [RESPONSE: {DISMISSAL_RESPONSE!r}] -> "
             f"[LATENCY {total_ms:.0f} ms (stt={stt_ms:.0f}ms, "
             f"tts_first_audio={tts_res.first_audio_ms:.0f}ms)] -> "
@@ -259,7 +317,7 @@ def handle_dismissal(
         )
     else:
         print(
-            f"[WAKE: follow-up] -> [TRANSCRIPT: {transcript!r}] -> "
+            f"[WAKE: {wake_label}] -> [TRANSCRIPT: {transcript!r}] -> "
             f"[ROUTE: local_fast_path] -> [RESPONSE: {DISMISSAL_RESPONSE!r}] -> "
             "[COST ₹0.0000 (TTS skipped: free tier exhausted)]"
         )
@@ -423,6 +481,19 @@ def run_voice_loop(
                     )
                     cooldown.mark_used()
                 else:
+                    skip_init, init_reason = is_dismissal_or_noise(transcript)
+                    if skip_init and init_reason == "dismissal":
+                        handle_dismissal(
+                            transcript=transcript,
+                            stt_ms=stt_ms,
+                            wake_label=wake_session.engine_name,
+                            repo=repo,
+                            tts=tts,
+                            mic_stream=mic_stream,
+                        )
+                        cooldown.mark_used()
+                        continue
+
                     turns += 1
                     process_transcript(
                         transcript=transcript,
