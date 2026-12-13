@@ -18,15 +18,20 @@ from backend.db.repository import JarvisRepository
 
 logger = logging.getLogger(__name__)
 
-JARVIS_PHASE1_SYSTEM_INSTRUCTION = (
+JARVIS_BASE_INSTRUCTION = (
     "You are Jarvis, a concise, helpful desktop voice assistant. "
-    "Begin your response with an appropriate time-of-day salutation (such as 'Good morning', "
-    "'Good afternoon', or 'Good evening'), and always end your response with 'sir'. "
+    "Always end your response with 'sir'. "
     "Keep every reply crisp and natural for spoken audio—typically one or two short sentences, "
     "with plain text only (no markdown, bullets, asterisks, or emojis). "
     "Never claim you changed any system setting, opened any app, or ran any local tool unless a tool "
     "explicitly returned status 'ok'; in this Phase 1 voice check mode, local OS tools are not "
     "connected yet, so say so honestly if asked to perform a Windows action."
+)
+
+JARVIS_PHASE1_SYSTEM_INSTRUCTION = (
+    f"{JARVIS_BASE_INSTRUCTION} "
+    "Begin your response with an appropriate time-of-day salutation (such as 'Good morning', "
+    "'Good afternoon', or 'Good evening')."
 )
 
 
@@ -40,10 +45,23 @@ def local_salutation(now: datetime | None = None) -> str:
     return "Good evening"
 
 
-def build_system_instruction(now: datetime | None = None) -> str:
-    """Build the Jarvis system instruction including the current local time-of-day salutation."""
-    greeting = local_salutation(now)
-    return f"{JARVIS_PHASE1_SYSTEM_INSTRUCTION} Current local salutation to use: '{greeting}'."
+def build_system_instruction(
+    now: datetime | None = None,
+    *,
+    include_salutation: bool = True,
+) -> str:
+    """Build the Jarvis system instruction, gating time-of-day salutation by cooldown."""
+    if include_salutation:
+        greeting = local_salutation(now)
+        return (
+            f"{JARVIS_BASE_INSTRUCTION} "
+            f"Begin your response with '{greeting}', and end with 'sir'."
+        )
+    return (
+        f"{JARVIS_BASE_INSTRUCTION} "
+        "Do NOT begin with a time-of-day salutation like 'Good morning', 'Good afternoon', "
+        "or 'Good evening'—answer directly, and still end with 'sir'."
+    )
 
 
 @dataclass(frozen=True)
@@ -132,15 +150,16 @@ class VertexBrainClient:
         transcript: str,
         *,
         interaction_id: int | None = None,
+        include_salutation: bool = True,
     ) -> BrainResponse:
-        """Send a transcript to Vertex AI Gemini 4 Hydrogen with thinking_level=minimal."""
+        """Send a transcript to Vertex AI with thinking_level=minimal."""
         cleaned = transcript.strip()
         if not cleaned:
             raise ValueError("Cannot query Vertex AI with an empty transcript")
 
         self.circuit_breaker.check_allowed()
 
-        system_prompt = build_system_instruction()
+        system_prompt = build_system_instruction(include_salutation=include_salutation)
 
         def _build_config(level: types.ThinkingLevel, max_tokens: int) -> types.GenerateContentConfig:
             return types.GenerateContentConfig(

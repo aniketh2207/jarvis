@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import time
 from pathlib import Path
 
 # Allow direct execution via `python backend/main.py` as well as `python -m backend.main`
@@ -58,6 +59,7 @@ def process_transcript(
     brain: VertexBrainClient,
     tts: ChirpTTS,
     mic_stream: SingleAudioStream | None = None,
+    include_salutation: bool = True,
 ) -> None:
     """Route a single transcript through Vertex AI + Chirp 3: HD TTS and log telemetry."""
     route = "vertex_ai"
@@ -69,7 +71,11 @@ def process_transcript(
     )
 
     try:
-        brain_resp = brain.generate_reply(transcript, interaction_id=interaction_id)
+        brain_resp = brain.generate_reply(
+            transcript,
+            interaction_id=interaction_id,
+            include_salutation=include_salutation,
+        )
         tts_res = tts.speak(
             brain_resp.text,
             interaction_id=interaction_id,
@@ -260,15 +266,39 @@ def handle_dismissal(
     return DISMISSAL_RESPONSE
 
 
+class GreetingCooldown:
+    """Enforces a cooldown window before repeating a time-of-day salutation."""
+
+    def __init__(self, cooldown_seconds: float = 3600.0) -> None:
+        self.cooldown_seconds = cooldown_seconds
+        self._last_used_at: float | None = None
+
+    def should_greet(self, now: float | None = None) -> bool:
+        """Return True on first use or once `cooldown_seconds` have elapsed since last use."""
+        if self._last_used_at is None:
+            return True
+        current = time.monotonic() if now is None else now
+        return (current - self._last_used_at) >= self.cooldown_seconds
+
+    def mark_used(self, now: float | None = None) -> None:
+        """Reset the cooldown timer to the current interaction time."""
+        self._last_used_at = time.monotonic() if now is None else now
+
+
 def handle_wake_only(
     *,
     wake_label: str,
     repo: JarvisRepository,
     tts: ChirpTTS,
     mic_stream: SingleAudioStream | None = None,
+    include_salutation: bool = True,
 ) -> str:
-    """Speak a time-appropriate greeting when woken with no command and log it."""
-    greeting_text = f"{local_salutation()} sir, what can I do for you?"
+    """Speak a greeting when woken with no command (salutation only outside cooldown)."""
+    greeting_text = (
+        f"{local_salutation()} sir, what can I do for you?"
+        if include_salutation
+        else "What can I do for you, sir?"
+    )
     interaction_id = repo.log_interaction(
         raw_transcript="[wake-only]",
         route="local_fast_path",
@@ -349,6 +379,7 @@ def run_voice_loop(
     stt.warmup()
 
     turns = 0
+    cooldown = GreetingCooldown(cooldown_seconds=settings.greeting_cooldown_s)
     with SingleAudioStream(
         sample_rate=settings.audio_sample_rate,
         channels=settings.audio_channels,
@@ -388,7 +419,9 @@ def run_voice_loop(
                         repo=repo,
                         tts=tts,
                         mic_stream=mic_stream,
+                        include_salutation=cooldown.should_greet(),
                     )
+                    cooldown.mark_used()
                 else:
                     turns += 1
                     process_transcript(
@@ -399,7 +432,9 @@ def run_voice_loop(
                         brain=brain,
                         tts=tts,
                         mic_stream=mic_stream,
+                        include_salutation=cooldown.should_greet(),
                     )
+                    cooldown.mark_used()
 
                 # Multi-turn follow-up window (₹0 while silent; exits on timeout/dismissal/noise)
                 while settings.follow_up_window_s > 0 and (max_turns <= 0 or turns < max_turns):
@@ -428,6 +463,7 @@ def run_voice_loop(
                                 tts=tts,
                                 mic_stream=mic_stream,
                             )
+                            cooldown.mark_used()
                         else:
                             print(f"  [follow-up] {reason} ({followup_text!r}) -> sleep")
                         break
@@ -441,7 +477,9 @@ def run_voice_loop(
                         brain=brain,
                         tts=tts,
                         mic_stream=mic_stream,
+                        include_salutation=False,
                     )
+                    cooldown.mark_used()
         except KeyboardInterrupt:
             print("\nStopping Jarvis Phase 1 CLI loop.")
         finally:

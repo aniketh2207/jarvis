@@ -46,6 +46,7 @@ class Settings:
     vad_silence_timeout_s: float
     max_utterance_seconds: float
     follow_up_window_s: float
+    greeting_cooldown_s: float
     usd_to_inr: float
     vertex_daily_cap: int
     vertex_input_usd_per_1m: float
@@ -96,6 +97,9 @@ def load_settings(env_path: Path | None = None) -> Settings:
     follow_up_window_s = float(os.getenv("FOLLOW_UP_WINDOW_S", "5.0"))
     if follow_up_window_s < 0:
         raise ValueError("FOLLOW_UP_WINDOW_S cannot be negative")
+    greeting_cooldown_s = float(os.getenv("GREETING_COOLDOWN_S", "3600"))
+    if greeting_cooldown_s < 0:
+        raise ValueError("GREETING_COOLDOWN_S cannot be negative")
 
     usd_to_inr = float(os.getenv("USD_TO_INR", "86.50"))
     if usd_to_inr <= 0:
@@ -130,6 +134,7 @@ def load_settings(env_path: Path | None = None) -> Settings:
         vad_silence_timeout_s=vad_silence_timeout_s,
         max_utterance_seconds=max_utterance_seconds,
         follow_up_window_s=follow_up_window_s,
+        greeting_cooldown_s=greeting_cooldown_s,
         usd_to_inr=usd_to_inr,
         vertex_daily_cap=vertex_daily_cap,
         vertex_input_usd_per_1m=vertex_input_usd_per_1m,

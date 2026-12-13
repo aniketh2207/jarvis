@@ -264,6 +264,13 @@ def test_salutation_and_sir_instruction() -> None:
     assert "Good evening" in prompt
     assert "'sir'" in prompt
 
+    no_greet_prompt = build_system_instruction(
+        datetime(2026, 12, 13, 18, 7),
+        include_salutation=False,
+    )
+    assert "Do NOT begin with a time-of-day salutation" in no_greet_prompt
+    assert "'sir'" in no_greet_prompt
+
 
 def test_capture_utterance_handles_quiet_mic_levels(monkeypatch: pytest.MonkeyPatch) -> None:
     from backend.audio import wake_word
@@ -362,3 +369,31 @@ def test_handle_dismissal_predefined_reply_zero_cost(
     assert summary["vertex_calls"] == 0
     assert summary["tts_calls"] == 1
     assert summary["total_cost_inr"] == 0.0
+
+
+def test_greeting_cooldown_one_hour_and_wake_only_within_window(tmp_path: Path) -> None:
+    from backend.main import GreetingCooldown, handle_wake_only
+
+    cooldown = GreetingCooldown(cooldown_seconds=3600.0)
+    assert cooldown.should_greet(now=100.0) is True
+    cooldown.mark_used(now=100.0)
+
+    # Within 1 hour (3599s later) -> no salutation
+    assert cooldown.should_greet(now=3699.0) is False
+
+    # Reset timer on reuse at t=2000 -> still suppressed at t=5000 (3000s later)
+    cooldown.mark_used(now=2000.0)
+    assert cooldown.should_greet(now=5000.0) is False
+
+    # After 1 full hour idle (3600s later) -> greet again
+    assert cooldown.should_greet(now=5600.0) is True
+
+    repo = JarvisRepository(tmp_path / "jarvis.db")
+    tts = _FakeTTS(repository=repo)
+    reply_within = handle_wake_only(
+        wake_label="openwakeword:hey_jarvis",
+        repo=repo,
+        tts=tts,  # type: ignore[arg-type]
+        include_salutation=False,
+    )
+    assert reply_within == "What can I do for you, sir?"
