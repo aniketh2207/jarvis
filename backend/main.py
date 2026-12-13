@@ -203,9 +203,14 @@ def run_voice_loop(
                 if not detected:
                     break
 
-                audio_f32 = wake_session.capture_utterance()
+                audio_f32 = wake_session.capture_utterance(debug=debug_wake)
                 if audio_f32.size == 0:
-                    print(f"[WAKE: {wake_session.engine_name}] -> [NO SPEECH CAPTURED]")
+                    dbg = wake_session.last_capture_debug
+                    print(
+                        f"[WAKE: {wake_session.engine_name}] -> [NO SPEECH CAPTURED "
+                        f"(peak_rms={dbg.get('peak_rms', 0)}, peak_vad={dbg.get('peak_vad', 0)}, "
+                        f"noise_floor={dbg.get('noise_floor', 0)})]"
+                    )
                     continue
 
                 transcript, stt_ms = stt.transcribe(audio_f32)

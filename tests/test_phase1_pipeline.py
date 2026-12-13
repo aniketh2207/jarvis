@@ -263,3 +263,34 @@ def test_salutation_and_sir_instruction() -> None:
     prompt = build_system_instruction(datetime(2026, 12, 13, 18, 7))
     assert "Good evening" in prompt
     assert "'sir'" in prompt
+
+
+def test_capture_utterance_handles_quiet_mic_levels(monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.audio import wake_word
+
+    monkeypatch.setattr(wake_word, "play_wake_chime", lambda **kwargs: None)
+
+    stream = SingleAudioStream(sample_rate=16000, channels=1, frame_samples=480)
+    session = wake_word.WakeWordSession(
+        stream,
+        engine="openwakeword",
+        vad_silence_timeout_s=0.12,
+        speech_start_timeout_s=0.5,
+        max_utterance_seconds=1.0,
+    )
+    session.noise_floor_rms = 5.0
+
+    # Push 6 quiet-speech frames (~RMS 140) followed by 6 silent frames (~RMS 3)
+    t = np.linspace(0.0, 0.03, 480, endpoint=False)
+    speech = (200.0 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.int16).reshape(-1, 1)
+    silence = np.full((480, 1), 3, dtype=np.int16)
+
+    for _ in range(6):
+        stream._callback(speech, 480, None, 0)  # type: ignore[arg-type]
+    for _ in range(6):
+        stream._callback(silence, 480, None, 0)  # type: ignore[arg-type]
+
+    audio_f32 = session.capture_utterance(debug=False)
+    assert audio_f32.size >= 480 * 6
+    assert float(np.max(np.abs(audio_f32))) >= 0.1
+    session.close()

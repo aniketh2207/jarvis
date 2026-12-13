@@ -15,7 +15,7 @@ from backend.audio.stream import SingleAudioStream
 logger = logging.getLogger(__name__)
 
 
-def play_wake_chime(sample_rate: int = 24000) -> None:
+def play_wake_chime(sample_rate: int = 24000, blocking: bool = False) -> None:
     """Play a brief, non-blocking-safe local confirmation chime in memory."""
     t1 = np.linspace(0.0, 0.065, int(sample_rate * 0.065), endpoint=False, dtype=np.float32)
     t2 = np.linspace(0.0, 0.095, int(sample_rate * 0.095), endpoint=False, dtype=np.float32)
@@ -24,7 +24,7 @@ def play_wake_chime(sample_rate: int = 24000) -> None:
     tone1 = 0.16 * np.sin(2.0 * np.pi * 587.33 * t1) * fade1  # D5
     tone2 = 0.18 * np.sin(2.0 * np.pi * 880.00 * t2) * fade2  # A5
     chime = np.concatenate([tone1, tone2]).astype(np.float32)
-    sd.play(chime, samplerate=sample_rate, blocking=True)
+    sd.play(chime, samplerate=sample_rate, blocking=blocking)
 
 
 class _WakeEngine(Protocol):
@@ -158,6 +158,8 @@ class WakeWordSession:
         self.vad_silence_timeout_s = vad_silence_timeout_s
         self.max_utterance_seconds = max_utterance_seconds
         self.speech_start_timeout_s = speech_start_timeout_s
+        self.noise_floor_rms = 8.0
+        self.last_capture_debug: dict[str, float] = {}
 
     @property
     def engine_name(self) -> str:
@@ -184,8 +186,10 @@ class WakeWordSession:
             while acc.shape[0] >= chunk_size:
                 chunk = acc[:chunk_size]
                 acc = acc[chunk_size:]
+                rms = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
+                if rms < max(35.0, self.noise_floor_rms * 2.5):
+                    self.noise_floor_rms = 0.92 * self.noise_floor_rms + 0.08 * rms
                 if debug:
-                    rms = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
                     peak_rms = max(peak_rms, rms)
                 triggered = self.detector.process_chunk(chunk)
                 if debug:
@@ -204,16 +208,12 @@ class WakeWordSession:
                     del acc
                     return True
 
-    def capture_utterance(self) -> np.ndarray:
+    def capture_utterance(self, debug: bool = False) -> np.ndarray:
         """Play wake chime, then capture a single spoken command until VAD silence timeout.
 
         Returns 1D float32 audio in [-1.0, 1.0] (or empty array if no speech detected).
         """
-        self.stream.mute_input()
-        try:
-            play_wake_chime()
-        finally:
-            self.stream.unmute_input()
+        play_wake_chime(blocking=False)
 
         self.vad.reset_states()
         vad_chunk = self.vad_frame_samples
@@ -226,6 +226,20 @@ class WakeWordSession:
         speech_started = False
         start_time = time.monotonic()
         last_speech_time = start_time
+        peak_rms = 0.0
+        peak_vad = 0.0
+
+        # Boost quiet laptop mics when feeding Silero VAD so low-gain int16 speech scores accurately
+        preamp_gain = min(16.0, max(1.0, 80.0 / max(self.noise_floor_rms, 5.0)))
+        min_speech_rms = max(18.0, self.noise_floor_rms * 2.5)
+        strong_speech_rms = max(45.0, self.noise_floor_rms * 5.0)
+
+        if debug:
+            print(
+                f"  [capture-debug] listening (noise_floor={self.noise_floor_rms:.1f}, "
+                f"min_rms={min_speech_rms:.1f}, preamp={preamp_gain:.1f}x)...",
+                flush=True,
+            )
 
         try:
             while True:
@@ -246,9 +260,17 @@ class WakeWordSession:
                     chunk = acc[:vad_chunk]
                     acc = acc[vad_chunk:]
 
-                    vad_score = float(self.vad.predict(chunk, frame_size=vad_chunk))
                     rms = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
-                    is_speech = vad_score >= 0.40 and rms >= 50.0
+                    boosted = np.clip(
+                        chunk.astype(np.float32) * preamp_gain, -32767.0, 32767.0
+                    ).astype(np.int16)
+                    vad_score = float(self.vad.predict(boosted, frame_size=vad_chunk))
+                    peak_rms = max(peak_rms, rms)
+                    peak_vad = max(peak_vad, vad_score)
+
+                    is_speech = rms >= min_speech_rms and (
+                        vad_score >= 0.25 or rms >= strong_speech_rms
+                    )
 
                     if not speech_started:
                         pre_speech_chunks.append(chunk)
@@ -262,6 +284,12 @@ class WakeWordSession:
                         if is_speech:
                             last_speech_time = time.monotonic()
 
+            self.last_capture_debug = {
+                "peak_rms": round(peak_rms, 1),
+                "peak_vad": round(peak_vad, 3),
+                "noise_floor": round(self.noise_floor_rms, 1),
+            }
+
             if not captured_chunks:
                 return np.empty(0, dtype=np.float32)
 
@@ -269,6 +297,12 @@ class WakeWordSession:
             audio_f32 = (pcm.astype(np.float32) / 32768.0).copy()
             pcm.fill(0)
             del pcm
+
+            # Normalize quiet microphone captures so Faster-Whisper transcribes cleanly
+            peak_amp = float(np.max(np.abs(audio_f32)))
+            if 1e-4 < peak_amp < 0.5:
+                audio_f32 *= min(20.0, 0.5 / peak_amp)
+
             return audio_f32
         finally:
             captured_chunks.clear()

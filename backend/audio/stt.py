@@ -72,7 +72,7 @@ class SpeechToText:
             segments, _ = self._model.transcribe(
                 audio_f32,
                 language="en",
-                vad_filter=True,
+                vad_filter=False,
                 beam_size=1,
             )
             transcript = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
