@@ -207,6 +207,59 @@ def is_dismissal_or_noise(transcript: str) -> tuple[bool, str]:
     return (False, "")
 
 
+DISMISSAL_RESPONSE = "Very good, sir. Standing by."
+
+
+def handle_dismissal(
+    *,
+    transcript: str,
+    stt_ms: float,
+    repo: JarvisRepository,
+    tts: ChirpTTS,
+    mic_stream: SingleAudioStream | None = None,
+) -> str:
+    """Reply with a predefined ₹0 closing line on dismissal (skips TTS if free tier exhausted)."""
+    interaction_id = repo.log_interaction(
+        raw_transcript=transcript,
+        route="local_fast_path",
+        tool_name="dismissal",
+        status="ok",
+        latency_ms=stt_ms,
+    )
+    remaining_free = max(0, tts.free_tier_limit - repo.get_monthly_tts_chars())
+    if remaining_free >= len(DISMISSAL_RESPONSE):
+        tts_res = tts.speak(
+            DISMISSAL_RESPONSE,
+            interaction_id=interaction_id,
+            mic_stream=mic_stream,
+        )
+        total_ms = stt_ms + tts_res.first_audio_ms
+        repo.update_interaction(
+            interaction_id,
+            status="ok",
+            tool_name="dismissal",
+            latency_ms=round(total_ms, 2),
+        )
+        print(
+            f"[WAKE: follow-up] -> [TRANSCRIPT: {transcript!r}] -> "
+            f"[ROUTE: local_fast_path] -> [RESPONSE: {DISMISSAL_RESPONSE!r}] -> "
+            f"[LATENCY {total_ms:.0f} ms (stt={stt_ms:.0f}ms, "
+            f"tts_first_audio={tts_res.first_audio_ms:.0f}ms)] -> "
+            f"[COST ₹{tts_res.cost_inr:.4f}]"
+        )
+        print(
+            f"  Chirp 3: HD chars={tts_res.chars_used} "
+            f"(monthly remaining: {tts_res.free_tier_remaining:,} / {tts.free_tier_limit:,})"
+        )
+    else:
+        print(
+            f"[WAKE: follow-up] -> [TRANSCRIPT: {transcript!r}] -> "
+            f"[ROUTE: local_fast_path] -> [RESPONSE: {DISMISSAL_RESPONSE!r}] -> "
+            "[COST ₹0.0000 (TTS skipped: free tier exhausted)]"
+        )
+    return DISMISSAL_RESPONSE
+
+
 def handle_wake_only(
     *,
     wake_label: str,
@@ -367,7 +420,16 @@ def run_voice_loop(
                     followup_text, followup_stt_ms = stt.transcribe(followup_f32)
                     skip, reason = is_dismissal_or_noise(followup_text)
                     if skip:
-                        print(f"  [follow-up] {reason} ({followup_text!r}) -> sleep")
+                        if reason == "dismissal":
+                            handle_dismissal(
+                                transcript=followup_text,
+                                stt_ms=followup_stt_ms,
+                                repo=repo,
+                                tts=tts,
+                                mic_stream=mic_stream,
+                            )
+                        else:
+                            print(f"  [follow-up] {reason} ({followup_text!r}) -> sleep")
                         break
 
                     turns += 1

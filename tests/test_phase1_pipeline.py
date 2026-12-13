@@ -333,3 +333,32 @@ def test_is_dismissal_or_noise_filters_zero_cost() -> None:
     assert is_dismissal_or_noise("Thank you for watching.") == (True, "noise")
     assert is_dismissal_or_noise("What time is it?") == (False, "")
     assert is_dismissal_or_noise("Run a voice systems check") == (False, "")
+
+
+def test_handle_dismissal_predefined_reply_zero_cost(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from backend.main import DISMISSAL_RESPONSE, handle_dismissal
+
+    repo = JarvisRepository(tmp_path / "jarvis.db")
+    tts = _FakeTTS(repository=repo)
+
+    reply = handle_dismissal(
+        transcript="Thank you",
+        stt_ms=110.0,
+        repo=repo,
+        tts=tts,  # type: ignore[arg-type]
+    )
+
+    assert reply == DISMISSAL_RESPONSE
+    assert tts.spoken == [DISMISSAL_RESPONSE]
+    out = capsys.readouterr().out
+    assert "[ROUTE: local_fast_path]" in out
+    assert "[COST ₹0.0000]" in out
+
+    summary = repo.get_monthly_summary()
+    assert summary["total_interactions"] == 1
+    assert summary["vertex_calls"] == 0
+    assert summary["tts_calls"] == 1
+    assert summary["total_cost_inr"] == 0.0
