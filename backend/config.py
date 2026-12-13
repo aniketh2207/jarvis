@@ -44,6 +44,7 @@ class Settings:
     picovoice_access_key: str | None
     wake_word_sensitivity: float
     vad_silence_timeout_s: float
+    speech_start_timeout_s: float
     max_utterance_seconds: float
     follow_up_window_s: float
     greeting_cooldown_s: float
@@ -91,6 +92,9 @@ def load_settings(env_path: Path | None = None) -> Settings:
     vad_silence_timeout_s = float(os.getenv("VAD_SILENCE_TIMEOUT_S", "1.3"))
     if vad_silence_timeout_s <= 0:
         raise ValueError("VAD_SILENCE_TIMEOUT_S must be positive")
+    speech_start_timeout_s = float(os.getenv("SPEECH_START_TIMEOUT_S", "1.1"))
+    if speech_start_timeout_s <= 0:
+        raise ValueError("SPEECH_START_TIMEOUT_S must be positive")
     max_utterance_seconds = float(os.getenv("MAX_UTTERANCE_SECONDS", "15.0"))
     if max_utterance_seconds <= 0:
         raise ValueError("MAX_UTTERANCE_SECONDS must be positive")
@@ -132,6 +136,7 @@ def load_settings(env_path: Path | None = None) -> Settings:
         picovoice_access_key=picovoice_access_key,
         wake_word_sensitivity=wake_word_sensitivity,
         vad_silence_timeout_s=vad_silence_timeout_s,
+        speech_start_timeout_s=speech_start_timeout_s,
         max_utterance_seconds=max_utterance_seconds,
         follow_up_window_s=follow_up_window_s,
         greeting_cooldown_s=greeting_cooldown_s,

@@ -55,6 +55,13 @@ class ChirpTTS:
         self.fx_rate_inr = fx_rate_inr
         self.free_tier_limit = free_tier_limit
 
+    def warmup(self) -> None:
+        """Pre-open the gRPC channel with a zero-cost metadata request."""
+        try:
+            self._client.list_voices(language_code=self.language_code)
+        except Exception as exc:
+            logger.debug("Chirp TTS warmup skipped: %s", exc)
+
     def _stream_requests(self, text: str) -> Iterator[texttospeech.StreamingSynthesizeRequest]:
         config = texttospeech.StreamingSynthesizeConfig(
             voice=texttospeech.VoiceSelectionParams(

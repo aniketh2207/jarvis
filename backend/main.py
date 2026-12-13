@@ -435,6 +435,7 @@ def run_voice_loop(
         compute_type=settings.stt_compute_type,
     )
     stt.warmup()
+    tts.warmup()
 
     turns = 0
     cooldown = GreetingCooldown(cooldown_seconds=settings.greeting_cooldown_s)
@@ -450,6 +451,7 @@ def run_voice_loop(
             sensitivity=settings.wake_word_sensitivity,
             vad_silence_timeout_s=settings.vad_silence_timeout_s,
             max_utterance_seconds=settings.max_utterance_seconds,
+            speech_start_timeout_s=settings.speech_start_timeout_s,
         )
         wake_phrase = '"Jarvis"' if "porcupine" in wake_session.engine_name else '"Hey Jarvis"'
         print(

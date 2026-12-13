@@ -37,6 +37,7 @@ def test_load_settings_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
     assert settings.vertex_daily_cap == 100
     assert settings.google_cloud_project is None
     assert settings.vertex_model == "gemini-3.5-flash-lite"
+    assert settings.speech_start_timeout_s == 1.1
     assert settings.follow_up_window_s == 5.0
     assert settings.greeting_cooldown_s == 3600.0
     assert settings.chirp_free_tier_chars_per_month == CHIRP_FREE_TIER_CHARS_PER_MONTH
