@@ -84,7 +84,7 @@ def load_settings(env_path: Path | None = None) -> Settings:
         )
     raw_pv_key = os.getenv("PICOVOICE_ACCESS_KEY", "").strip()
     picovoice_access_key = raw_pv_key if raw_pv_key else None
-    wake_word_sensitivity = float(os.getenv("WAKE_WORD_SENSITIVITY", "0.3"))
+    wake_word_sensitivity = float(os.getenv("WAKE_WORD_SENSITIVITY", "0.22"))
     if not (0.0 < wake_word_sensitivity <= 1.0):
         raise ValueError("WAKE_WORD_SENSITIVITY must be in (0.0, 1.0]")
 

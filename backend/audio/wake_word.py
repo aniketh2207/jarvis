@@ -191,7 +191,14 @@ class WakeWordSession:
                     self.noise_floor_rms = 0.92 * self.noise_floor_rms + 0.08 * rms
                 if debug:
                     peak_rms = max(peak_rms, rms)
-                triggered = self.detector.process_chunk(chunk)
+                # Boost quiet laptop mics for wake-word feature extraction
+                wake_gain = min(8.0, max(1.0, 40.0 / max(self.noise_floor_rms, 5.0)))
+                wake_chunk = (
+                    np.clip(chunk.astype(np.float32) * wake_gain, -32767.0, 32767.0).astype(np.int16)
+                    if wake_gain > 1.05
+                    else chunk
+                )
+                triggered = self.detector.process_chunk(wake_chunk)
                 if debug:
                     score = float(getattr(self.detector, "last_score", 0.0))
                     peak_score = max(peak_score, score)
