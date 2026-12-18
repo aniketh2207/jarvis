@@ -186,6 +186,24 @@ def test_performance_tool_live_smoke() -> None:
     assert "cpu_percent" in res["data"]
     assert "ram_percent" in res["data"]
 
+    combo = get_performance_status("battery_ram")
+    assert combo["status"] == "ok"
+    assert "RAM usage" in combo["message"]
+
+
+def test_fast_path_combined_battery_and_ram_local(tmp_path: Path) -> None:
+    repo = JarvisRepository(tmp_path / "jarvis.db")
+    router = FastPathRouter(repository=repo, confirmation_gate=ConfirmationGate())
+
+    match = router.route("check battery and ram usage")
+    assert match is not None
+    assert match.tool_name == "performance"
+    assert match.result["status"] == "ok"
+    assert match.latency_ms < 50.0
+
+    # Action-chaining compound commands must still fall through to Vertex AI
+    assert router.route("check battery and open notepad") is None
+
 
 def test_vertex_tool_registration_and_function_calling_loop(
     tmp_path: Path,

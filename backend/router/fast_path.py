@@ -122,6 +122,14 @@ class FastPathRouter:
         if pending_res is not None:
             return pending_res
 
+        # Allow single-tool read-only performance metric pairs locally (₹0, <50 ms)
+        if perf_pair := self._match_performance_pair(normalized):
+            return FastPathMatch(
+                tool_name="performance",
+                result=perf_pair,
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+            )
+
         # Compound commands ALWAYS fall through to Vertex AI
         if is_compound_command(normalized):
             return None
@@ -157,6 +165,28 @@ class FastPathRouter:
             result=result,
             latency_ms=(time.perf_counter() - t0) * 1000.0,
         )
+
+    @staticmethod
+    def _match_performance_pair(text: str) -> dict[str, Any] | None:
+        """Match combined two-metric read-only status queries locally without hitting Vertex AI."""
+        m = re.fullmatch(
+            r"(?:(?:whats|what is|check|get|show)\s+(?:the\s+)?)?"
+            r"(battery|cpu|ram|memory)\s+(?:status\s+|usage\s+)?and\s+"
+            r"(battery|cpu|ram|memory)(?:\s+(?:status|usage))?",
+            text,
+        )
+        if not m:
+            return None
+        first = "ram" if m.group(1) == "memory" else m.group(1)
+        second = "ram" if m.group(2) == "memory" else m.group(2)
+        pair = frozenset({first, second})
+        if pair == {"battery", "ram"}:
+            return get_performance_status("battery_ram")
+        if pair == {"cpu", "ram"}:
+            return get_performance_status("cpu_ram")
+        if pair == {"battery", "cpu"}:
+            return get_performance_status("battery_cpu")
+        return None
 
     def _match_single_intent(self, text: str) -> tuple[str, dict[str, Any]] | None:
         # 1. Volume

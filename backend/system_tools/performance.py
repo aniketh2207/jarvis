@@ -38,7 +38,18 @@ def _collect_top_processes(sort_by: str = "memory", limit: int = 5) -> list[dict
 def get_performance_status(metric: str = "summary") -> dict[str, Any]:
     """Query CPU, RAM, disk, battery, or top processes via psutil."""
     kind = metric.strip().lower()
-    valid_metrics = {"summary", "cpu", "ram", "memory", "disk", "battery", "processes"}
+    valid_metrics = {
+        "summary",
+        "cpu",
+        "ram",
+        "memory",
+        "disk",
+        "battery",
+        "processes",
+        "battery_ram",
+        "cpu_ram",
+        "battery_cpu",
+    }
     if kind not in valid_metrics:
         return make_result(
             "error",
@@ -48,7 +59,8 @@ def get_performance_status(metric: str = "summary") -> dict[str, Any]:
         )
 
     try:
-        cpu_pct = round(float(psutil.cpu_percent(interval=0.15)), 1)
+        needs_cpu_sample = kind in ("summary", "cpu", "cpu_ram", "battery_cpu")
+        cpu_pct = round(float(psutil.cpu_percent(interval=0.15 if needs_cpu_sample else None)), 1)
         vm = psutil.virtual_memory()
         ram_pct = round(float(vm.percent), 1)
         ram_used_gb = round(vm.used / (1024 ** 3), 1)
@@ -94,6 +106,28 @@ def get_performance_status(metric: str = "summary") -> dict[str, Any]:
             else:
                 plug = "plugged in" if battery_data["power_plugged"] else "on battery"
                 msg = f"Battery is at {battery_data['percent']} percent and {plug}, sir."
+        elif kind == "battery_ram":
+            if battery_data is None:
+                batt_part = "No system battery was detected"
+            else:
+                plug = "plugged in" if battery_data["power_plugged"] else "on battery"
+                batt_part = f"Battery is at {battery_data['percent']} percent and {plug}"
+            msg = (
+                f"{batt_part}, and RAM usage is at {ram_pct} percent "
+                f"({ram_used_gb} of {ram_total_gb} gigabytes), sir."
+            )
+        elif kind == "cpu_ram":
+            msg = (
+                f"CPU usage is {cpu_pct} percent, and RAM usage is {ram_pct} percent "
+                f"({ram_used_gb} of {ram_total_gb} gigabytes), sir."
+            )
+        elif kind == "battery_cpu":
+            if battery_data is None:
+                batt_part = "No system battery was detected"
+            else:
+                plug = "plugged in" if battery_data["power_plugged"] else "on battery"
+                batt_part = f"Battery is at {battery_data['percent']} percent and {plug}"
+            msg = f"{batt_part}, and CPU usage is {cpu_pct} percent, sir."
         elif kind == "processes":
             top_procs = _collect_top_processes(sort_by="memory", limit=5)
             data["top_processes"] = top_procs
