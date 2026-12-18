@@ -6,7 +6,8 @@ interface SphereNode {
   bx: number;
   by: number;
   bz: number;
-  shell: number; // 0=nucleus, 1=main, 2=outer
+  radius: number;
+  shell: number; // 0=nucleus, 1=mid, 2=outer
   phase: number;
   size: number;
 }
@@ -26,6 +27,21 @@ interface Palette {
   midRgb: string;
   outerRgb: string;
   accentRgb: string;
+}
+
+interface ProjectedNode {
+  x: number;
+  y: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  r: number;
+  scale: number;
+}
+
+interface GlowSprites {
+  core: HTMLCanvasElement;
+  accent: HTMLCanvasElement;
 }
 
 const PALETTES: Record<OrbState, Palette> = {
@@ -66,6 +82,53 @@ const PALETTES: Record<OrbState, Palette> = {
   },
 };
 
+function createGlowSprite(
+  centerRgba: string,
+  innerRgba: string,
+  midRgba: string,
+  edgeRgba: string,
+): HTMLCanvasElement {
+  const size = 48;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const gctx = c.getContext("2d");
+  if (!gctx) return c;
+  const half = size * 0.5;
+  const grad = gctx.createRadialGradient(half, half, 0, half, half, half);
+  grad.addColorStop(0.0, centerRgba);
+  grad.addColorStop(0.18, innerRgba);
+  grad.addColorStop(0.46, midRgba);
+  grad.addColorStop(1.0, edgeRgba);
+  gctx.fillStyle = grad;
+  gctx.beginPath();
+  gctx.arc(half, half, half, 0, Math.PI * 2);
+  gctx.fill();
+  return c;
+}
+
+function buildPaletteSprites(): Record<OrbState, GlowSprites> {
+  const out = {} as Record<OrbState, GlowSprites>;
+  (Object.keys(PALETTES) as OrbState[]).forEach((key) => {
+    const p = PALETTES[key];
+    out[key] = {
+      core: createGlowSprite(
+        "rgba(255, 255, 255, 1)",
+        `rgba(${p.coreRgb}, 0.86)`,
+        `rgba(${p.midRgb}, 0.28)`,
+        `rgba(${p.outerRgb}, 0)`,
+      ),
+      accent: createGlowSprite(
+        `rgba(${p.coreRgb}, 0.96)`,
+        `rgba(${p.accentRgb}, 0.68)`,
+        `rgba(${p.midRgb}, 0.20)`,
+        `rgba(${p.outerRgb}, 0)`,
+      ),
+    };
+  });
+  return out;
+}
+
 function buildFibonacciShell(count: number, radius: number, shell: number): SphereNode[] {
   const nodes: SphereNode[] = [];
   const goldenAngle = Math.PI * (3 - Math.sqrt(5));
@@ -77,9 +140,10 @@ function buildFibonacciShell(count: number, radius: number, shell: number): Sphe
       bx: Math.cos(theta) * r * radius,
       by: y * radius,
       bz: Math.sin(theta) * r * radius,
+      radius,
       shell,
       phase: (i * 1.618) % (Math.PI * 2),
-      size: shell === 0 ? 1.18 : shell === 1 ? 1.02 : 0.78,
+      size: shell === 0 ? 0.92 : shell === 1 ? 0.78 : 0.62,
     });
   }
   return nodes;
@@ -89,33 +153,50 @@ function buildDust(count: number): DustParticle[] {
   const out: DustParticle[] = [];
   for (let i = 0; i < count; i++) {
     out.push({
-      radius: 94 + ((i * 19) % 18),
-      theta: ((i * 2.399) % (Math.PI * 2)),
+      radius: 95 + ((i * 19) % 18),
+      theta: (i * 2.399) % (Math.PI * 2),
       phi: (((i * 17) % 100) / 100 - 0.5) * 1.4,
-      speed: (0.28 + ((i * 7) % 10) * 0.045) * (i % 2 === 0 ? 1 : -1),
+      speed: (0.24 + ((i * 7) % 10) * 0.04) * (i % 2 === 0 ? 1 : -1),
       tiltX: ((i % 5) - 2) * 0.25,
       tiltZ: (((i * 3) % 7) - 3) * 0.22,
-      size: 0.7 + ((i * 5) % 4) * 0.24,
+      size: 0.65 + ((i * 5) % 4) * 0.22,
     });
   }
   return out;
 }
 
-function buildNeighborPairs(nodes: SphereNode[], maxDist: number): Array<[number, number]> {
+function buildSmoothPairs(nodes: SphereNode[]): Array<[number, number]> {
   const pairs: Array<[number, number]> = [];
-  const maxDistSq = maxDist * maxDist;
+  const seen = new Set<number>();
+  const stride = nodes.length;
+
   for (let i = 0; i < nodes.length; i++) {
-    let links = 0;
-    const shellLimit = nodes[i].shell === 2 ? 3 : 4;
-    for (let j = i + 1; j < nodes.length; j++) {
-      if (nodes[j].shell !== nodes[i].shell) continue;
-      const dx = nodes[i].bx - nodes[j].bx;
-      const dy = nodes[i].by - nodes[j].by;
-      const dz = nodes[i].bz - nodes[j].bz;
-      if (dx * dx + dy * dy + dz * dz <= maxDistSq) {
-        pairs.push([i, j]);
-        links += 1;
-        if (links >= shellLimit) break;
+    const ni = nodes[i];
+    const ratio = ni.shell === 0 ? 0.60 : ni.shell === 1 ? 0.42 : 0.34;
+    const maxDistSq = (ni.radius * ratio) ** 2;
+    const candidates: Array<{ j: number; d2: number }> = [];
+
+    for (let j = 0; j < nodes.length; j++) {
+      if (j === i || nodes[j].shell !== ni.shell) continue;
+      const dx = ni.bx - nodes[j].bx;
+      const dy = ni.by - nodes[j].by;
+      const dz = ni.bz - nodes[j].bz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 <= maxDistSq) {
+        candidates.push({ j, d2 });
+      }
+    }
+
+    candidates.sort((a, b) => a.d2 - b.d2);
+    const limit = ni.shell === 1 ? 4 : 3;
+    for (let k = 0; k < Math.min(limit, candidates.length); k++) {
+      const j = candidates[k].j;
+      const a = i < j ? i : j;
+      const b = i < j ? j : i;
+      const key = a * stride + b;
+      if (!seen.has(key)) {
+        seen.add(key);
+        pairs.push([a, b]);
       }
     }
   }
@@ -130,17 +211,16 @@ function rotate3D(
   rotY: number,
   rotZ: number,
 ): [number, number, number] {
-  // Rotate Y
   const cy = Math.cos(rotY);
   const sy = Math.sin(rotY);
   const x1 = x * cy + z * sy;
   const z1 = -x * sy + z * cy;
-  // Rotate X
+
   const cx = Math.cos(rotX);
   const sx = Math.sin(rotX);
   const y2 = y * cx - z1 * sx;
   const z2 = y * sx + z1 * cx;
-  // Rotate Z
+
   const cz = Math.cos(rotZ);
   const sz = Math.sin(rotZ);
   const x3 = x1 * cz - y2 * sz;
@@ -187,45 +267,44 @@ export function UltronJarvisSphere({
     canvas.height = logicalSize * dpr;
 
     const nodes = [
-      ...buildFibonacciShell(52, 34, 0),
-      ...buildFibonacciShell(120, 68, 1),
-      ...buildFibonacciShell(92, 92, 2),
+      ...buildFibonacciShell(56, 34, 0),
+      ...buildFibonacciShell(136, 66, 1),
+      ...buildFibonacciShell(176, 92, 2),
     ];
-    const pairs = buildNeighborPairs(nodes, 34);
-    const dust = buildDust(72);
+    const pairs = buildSmoothPairs(nodes);
+    const dust = buildDust(76);
+    const sprites = buildPaletteSprites();
 
-    const projected = new Array<{ x: number; y: number; z: number; scale: number }>(
-      nodes.length,
-    );
+    const projected = new Array<ProjectedNode>(nodes.length);
 
     let raf = 0;
     let timeAcc = 0;
     let lastTs = performance.now();
 
-    const drawRing3D = (
+    const drawSmoothArc3D = (
       radius: number,
       rx: number,
       ry: number,
       rz: number,
+      startAngle: number,
+      sweepAngle: number,
       segments: number,
       colorRgba: string,
       lineWidth: number,
-      dashed: boolean,
     ) => {
       const cx = baseSize * 0.5;
       const cy = baseSize * 0.5;
       const focal = 360;
       ctx.beginPath();
       for (let i = 0; i <= segments; i++) {
-        if (dashed && i % 4 === 3) continue;
-        const a = (i / segments) * Math.PI * 2;
+        const a = startAngle + (i / segments) * sweepAngle;
         const px = Math.cos(a) * radius;
         const py = Math.sin(a) * radius;
         const [x3, y3, z3] = rotate3D(px, py, 0, rx, ry, rz);
         const s = focal / (focal - z3);
         const sx = cx + x3 * s;
         const sy = cy + y3 * s;
-        if (i === 0 || (dashed && i % 4 === 0)) {
+        if (i === 0) {
           ctx.moveTo(sx, sy);
         } else {
           ctx.lineTo(sx, sy);
@@ -243,8 +322,8 @@ export function UltronJarvisSphere({
       const curState = stateRef.current;
       const isOnline = connectedRef.current;
       const palette = PALETTES[curState];
+      const stateSprites = sprites[curState];
 
-      // Smooth audio envelope with crisp attack and organic decay
       const targetLvl = targetAudioRef.current;
       const lerpSpeed = targetLvl > smoothAudioRef.current ? 0.38 : 0.14;
       smoothAudioRef.current += (targetLvl - smoothAudioRef.current) * lerpSpeed;
@@ -252,157 +331,289 @@ export function UltronJarvisSphere({
 
       const speedMult =
         curState === "thinking"
-          ? 2.2
+          ? 2.1
           : curState === "speaking"
-            ? 1.5 + audio * 1.4
+            ? 1.45 + audio * 1.3
             : curState === "listening"
-              ? 1.35 + audio * 0.9
+              ? 1.3 + audio * 0.85
               : curState === "error"
-                ? 1.9
-                : 0.72;
+                ? 1.8
+                : 0.68;
       timeAcc += dt * speedMult;
 
       ctx.setTransform(dpr * geomScale, 0, 0, dpr * geomScale, 0, 0);
       ctx.clearRect(0, 0, baseSize, baseSize);
       ctx.globalCompositeOperation = "lighter";
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
 
       const cx = baseSize * 0.5;
       const cy = baseSize * 0.5;
       const focal = 360;
       const globalAlpha = isOnline ? 1.0 : 0.45;
 
-      // 1. Volumetric Age of Ultron Golden Halo
-      const pulse = 0.5 + 0.5 * Math.sin(timeAcc * 2.1);
-      const haloRadius = 104 + audio * 12 + pulse * 5;
-      const grad = ctx.createRadialGradient(cx, cy, 6, cx, cy, haloRadius);
-      grad.addColorStop(0, `rgba(${palette.coreRgb}, ${(0.55 + audio * 0.35) * globalAlpha})`);
-      grad.addColorStop(0.28, `rgba(${palette.midRgb}, ${(0.36 + audio * 0.28) * globalAlpha})`);
-      grad.addColorStop(0.68, `rgba(${palette.outerRgb}, ${(0.14 + audio * 0.12) * globalAlpha})`);
+      // 1. Volumetric Golden Halo + Smooth Spherical Limb Gradient
+      const pulse = 0.5 + 0.5 * Math.sin(timeAcc * 2.0);
+      const haloRadius = 105 + audio * 12 + pulse * 4;
+      const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, haloRadius);
+      grad.addColorStop(0, `rgba(${palette.coreRgb}, ${(0.48 + audio * 0.32) * globalAlpha})`);
+      grad.addColorStop(0.28, `rgba(${palette.midRgb}, ${(0.30 + audio * 0.24) * globalAlpha})`);
+      grad.addColorStop(0.72, `rgba(${palette.outerRgb}, ${(0.12 + audio * 0.10) * globalAlpha})`);
+      grad.addColorStop(0.88, `rgba(${palette.accentRgb}, ${(0.15 + audio * 0.08) * globalAlpha})`);
+      grad.addColorStop(0.95, `rgba(${palette.midRgb}, ${(0.06 + audio * 0.05) * globalAlpha})`);
       grad.addColorStop(1, `rgba(${palette.outerRgb}, 0)`);
       ctx.fillStyle = grad;
       ctx.beginPath();
       ctx.arc(cx, cy, haloRadius, 0, Math.PI * 2);
       ctx.fill();
 
-      // 2. Intersecting 3D Geodesic / Orbital Wireframes
-      drawRing3D(
-        98 + audio * 5,
-        0.55 + timeAcc * 0.32,
-        timeAcc * 0.45,
+      // 2. Smooth 3D Spherical Surface Meridians (reinforce smooth curvature)
+      const rotY = timeAcc * 0.44;
+      const rotX = Math.sin(timeAcc * 0.25) * 0.42 + 0.22;
+      const rotZ = timeAcc * 0.12;
+      const surfRadius = 92.5 + audio * 2.5;
+      drawSmoothArc3D(
+        surfRadius,
+        rotX,
+        rotY,
+        rotZ,
+        0,
+        Math.PI * 2,
+        160,
+        `rgba(${palette.midRgb}, ${0.14 * globalAlpha})`,
+        0.55,
+      );
+      drawSmoothArc3D(
+        surfRadius,
+        rotX + Math.PI * 0.5,
+        rotY + 0.4,
+        rotZ,
+        0,
+        Math.PI * 2,
+        160,
+        `rgba(${palette.accentRgb}, ${0.12 * globalAlpha})`,
+        0.5,
+      );
+      drawSmoothArc3D(
+        surfRadius,
+        rotX + 0.85,
+        rotY - 1.1,
+        rotZ + 0.7,
+        0,
+        Math.PI * 2,
+        160,
+        `rgba(${palette.midRgb}, ${0.10 * globalAlpha})`,
+        0.45,
+      );
+
+      // 3. Smooth Gyroscopic Outer Energy Rings & Sweeping Arcs (160 segments = zero facets)
+      const r1 = 99 + audio * 5;
+      drawSmoothArc3D(
+        r1,
+        0.55 + timeAcc * 0.28,
+        timeAcc * 0.40,
         0.2,
-        72,
-        `rgba(${palette.accentRgb}, ${0.34 * globalAlpha})`,
-        0.9,
-        true,
-      );
-      drawRing3D(
-        86 + audio * 4,
-        -0.8 + timeAcc * 0.22,
-        -timeAcc * 0.52,
+        0,
+        Math.PI * 2,
+        160,
+        `rgba(${palette.accentRgb}, ${0.22 * globalAlpha})`,
         0.65,
-        72,
-        `rgba(${palette.midRgb}, ${0.44 * globalAlpha})`,
-        1.05,
-        false,
       );
-      drawRing3D(
-        106 + audio * 6,
-        1.15,
-        timeAcc * 0.28,
-        -timeAcc * 0.35,
+      drawSmoothArc3D(
+        r1,
+        0.55 + timeAcc * 0.28,
+        timeAcc * 0.40,
+        0.2,
+        timeAcc * 0.9,
+        Math.PI * 0.85,
         96,
-        `rgba(${palette.outerRgb}, ${(curState === "listening" ? 0.62 : 0.28) * globalAlpha})`,
-        0.85,
-        true,
+        `rgba(${palette.coreRgb}, ${0.42 * globalAlpha})`,
+        1.1,
       );
 
-      // 3. Project 3D Neural Lattice with Spherical Voice Harmonics
-      const rotY = timeAcc * 0.48;
-      const rotX = Math.sin(timeAcc * 0.27) * 0.45 + 0.22;
-      const rotZ = timeAcc * 0.14;
+      const r2 = 86 + audio * 4;
+      drawSmoothArc3D(
+        r2,
+        -0.8 + timeAcc * 0.20,
+        -timeAcc * 0.48,
+        0.65,
+        0,
+        Math.PI * 2,
+        160,
+        `rgba(${palette.midRgb}, ${0.26 * globalAlpha})`,
+        0.65,
+      );
+      drawSmoothArc3D(
+        r2,
+        -0.8 + timeAcc * 0.20,
+        -timeAcc * 0.48,
+        0.65,
+        -timeAcc * 1.1,
+        Math.PI * 0.7,
+        96,
+        `rgba(${palette.accentRgb}, ${0.48 * globalAlpha})`,
+        1.05,
+      );
 
+      const r3 = 106 + audio * 6;
+      drawSmoothArc3D(
+        r3,
+        1.15,
+        timeAcc * 0.25,
+        -timeAcc * 0.32,
+        0,
+        Math.PI * 2,
+        160,
+        `rgba(${palette.outerRgb}, ${(curState === "listening" ? 0.38 : 0.16) * globalAlpha})`,
+        0.6,
+      );
+      drawSmoothArc3D(
+        r3,
+        1.15,
+        timeAcc * 0.25,
+        -timeAcc * 0.32,
+        timeAcc * 0.7,
+        Math.PI * 1.1,
+        112,
+        `rgba(${palette.accentRgb}, ${(curState === "listening" ? 0.65 : 0.32) * globalAlpha})`,
+        0.95,
+      );
+
+      // 4. Project 3D Neural Lattice with Smooth Spherical Harmonics
       for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
-        let x = n.bx;
-        let y = n.by;
-        let z = n.bz;
-
+        let disp: number;
         if (n.shell === 1 || n.shell === 2) {
           const wave =
-            Math.sin(n.phase * 2.5 + timeAcc * 4.2) *
-            Math.cos(n.phase * 1.4 - timeAcc * 2.6);
-          const disp =
+            Math.sin(n.phase * 2.1 + timeAcc * 3.2) *
+            Math.cos(n.phase * 1.3 - timeAcc * 2.1);
+          disp =
             curState === "speaking" || curState === "listening"
-              ? 1 + (audio * 0.32 + 0.025) * wave
+              ? 1 + (audio * 0.22 + 0.015) * wave
               : curState === "thinking"
-                ? 1 + 0.07 * wave
-                : 1 + 0.025 * wave;
-          x *= disp;
-          y *= disp;
-          z *= disp;
+                ? 1 + 0.045 * wave
+                : 1 + 0.014 * wave;
         } else {
-          const coreBreath = 1 + 0.08 * Math.sin(timeAcc * 3.2 + n.phase) + audio * 0.22;
-          x *= coreBreath;
-          y *= coreBreath;
-          z *= coreBreath;
+          disp = 1 + 0.06 * Math.sin(timeAcc * 2.8 + n.phase) + audio * 0.18;
         }
+
+        const x = n.bx * disp;
+        const y = n.by * disp;
+        const z = n.bz * disp;
 
         const [rx, ry, rz] = rotate3D(x, y, z, rotX, rotY, rotZ);
         const s = focal / (focal - rz);
         projected[i] = {
           x: cx + rx * s,
           y: cy + ry * s,
-          z: rz,
+          rx,
+          ry,
+          rz,
+          r: n.radius * disp,
           scale: s,
         };
       }
 
-      // 4. Synaptic Filaments Connecting Neural Nodes
-      ctx.lineWidth = curState === "thinking" ? 0.68 : 0.50;
+      // 5. Curved Geodesic Synaptic Filaments (projected onto true 3D sphere arc via quadraticCurveTo)
+      const buckets = 5;
+      const bucketPaths: Path2D[] = Array.from({ length: buckets }, () => new Path2D());
+      const hotPath = new Path2D();
+      let hasHot = false;
+
       for (let p = 0; p < pairs.length; p++) {
         const [ia, ib] = pairs[p];
         const a = projected[ia];
         const b = projected[ib];
-        const depth = (a.z + b.z) * 0.5;
-        const depthNorm = Math.max(0.12, Math.min(1, (depth + 75) / 150));
+        const depth = (a.rz + b.rz) * 0.5;
+        const depthNorm = Math.max(0, Math.min(1, (depth + 92) / 184));
 
-        // Synaptic spark flare during thinking / speaking
-        const spark =
-          curState === "thinking" && ((p + Math.floor(timeAcc * 14)) % 19 === 0)
-            ? 0.45
-            : audio > 0.15
-              ? audio * 0.28
-              : 0;
+        // Project true spherical midpoint M onto Bezier control C = 2M - avg
+        const ax = (a.rx + b.rx) * 0.5;
+        const ay = (a.ry + b.ry) * 0.5;
+        const az = (a.rz + b.rz) * 0.5;
+        const len = Math.hypot(ax, ay, az);
+        let ctrlX = cx + ax * ((focal / (focal - az)) || 1);
+        let ctrlY = cy + ay * ((focal / (focal - az)) || 1);
+        if (len > 1e-4) {
+          const midR = (a.r + b.r) * 0.5;
+          const factor = (2 * midR) / len - 1;
+          const mx = ax * factor;
+          const my = ay * factor;
+          const mz = az * factor;
+          const ms = focal / (focal - mz);
+          ctrlX = cx + mx * ms;
+          ctrlY = cy + my * ms;
+        }
 
-        const alpha = (0.12 + depthNorm * 0.34 + spark) * globalAlpha;
-        ctx.strokeStyle =
-          spark > 0.3
-            ? `rgba(${palette.coreRgb}, ${Math.min(0.95, alpha)})`
-            : `rgba(${palette.midRgb}, ${alpha})`;
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
+        const isSpark =
+          (curState === "thinking" && (p + Math.floor(timeAcc * 14)) % 21 === 0) ||
+          (audio > 0.25 && (p + Math.floor(timeAcc * 10)) % 17 === 0);
+
+        if (isSpark) {
+          hotPath.moveTo(a.x, a.y);
+          hotPath.quadraticCurveTo(ctrlX, ctrlY, b.x, b.y);
+          hasHot = true;
+        } else {
+          const bIdx = Math.min(buckets - 1, Math.floor(depthNorm * buckets));
+          bucketPaths[bIdx].moveTo(a.x, a.y);
+          bucketPaths[bIdx].quadraticCurveTo(ctrlX, ctrlY, b.x, b.y);
+        }
       }
 
-      // 5. Render Neural Nodes (back-to-front depth luminescence)
+      // Pass A: Soft wide optical glow under-stroke for smooth feathered lines
+      ctx.lineWidth = curState === "thinking" ? 1.85 : 1.55;
+      for (let bIdx = 0; bIdx < buckets; bIdx++) {
+        const t = (bIdx + 0.5) / buckets;
+        const glowAlpha = (0.03 + t * 0.09 + audio * 0.05) * globalAlpha;
+        ctx.strokeStyle = `rgba(${palette.outerRgb}, ${glowAlpha})`;
+        ctx.stroke(bucketPaths[bIdx]);
+      }
+
+      // Pass B: Crisp gossamer golden filament core
+      ctx.lineWidth = curState === "thinking" ? 0.62 : 0.48;
+      for (let bIdx = 0; bIdx < buckets; bIdx++) {
+        const t = (bIdx + 0.5) / buckets;
+        const lineAlpha = (0.09 + t * 0.34 + audio * 0.14) * globalAlpha;
+        ctx.strokeStyle = `rgba(${palette.midRgb}, ${lineAlpha})`;
+        ctx.stroke(bucketPaths[bIdx]);
+      }
+
+      if (hasHot) {
+        ctx.lineWidth = 1.65;
+        ctx.strokeStyle = `rgba(${palette.midRgb}, ${0.30 * globalAlpha})`;
+        ctx.stroke(hotPath);
+        ctx.lineWidth = 0.72;
+        ctx.strokeStyle = `rgba(${palette.coreRgb}, ${0.85 * globalAlpha})`;
+        ctx.stroke(hotPath);
+      }
+
+      // 6. Soft Bokeh Optical Nodes (feathered glow sprites, zero sharp circle discs)
       for (let i = 0; i < nodes.length; i++) {
         const p = projected[i];
         const n = nodes[i];
-        const depthNorm = Math.max(0.2, Math.min(1, (p.z + 75) / 150));
-        const twinkle = 0.78 + 0.22 * Math.sin(timeAcc * 3.5 + n.phase);
-        const radius = n.size * p.scale * (n.shell === 0 ? 1.1 + audio * 0.4 : 0.95 + audio * 0.25);
+        const depthNorm = Math.max(0.18, Math.min(1, (p.rz + 92) / 184));
+        const twinkle = 0.80 + 0.20 * Math.sin(timeAcc * 3.2 + n.phase);
+        const spriteRadius =
+          n.size *
+          p.scale *
+          3.1 *
+          (n.shell === 0 ? 1.15 + audio * 0.38 : 1.0 + audio * 0.24);
+        const sprite = n.shell === 0 ? stateSprites.core : stateSprites.accent;
 
-        ctx.fillStyle =
-          n.shell === 0
-            ? `rgba(${palette.coreRgb}, ${Math.min(1, depthNorm * 0.95 * twinkle) * globalAlpha})`
-            : `rgba(${palette.accentRgb}, ${depthNorm * 0.85 * twinkle * globalAlpha})`;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.globalAlpha = Math.min(
+          1,
+          depthNorm * (n.shell === 0 ? 0.92 : 0.76) * twinkle * globalAlpha,
+        );
+        ctx.drawImage(
+          sprite,
+          p.x - spriteRadius,
+          p.y - spriteRadius,
+          spriteRadius * 2,
+          spriteRadius * 2,
+        );
       }
 
-      // 6. Orbiting Outer Data Embers
+      // 7. Orbiting Outer Optical Light Embers
       for (let i = 0; i < dust.length; i++) {
         const d = dust[i];
         const ang = d.theta + timeAcc * d.speed;
@@ -411,18 +622,18 @@ export function UltronJarvisSphere({
         const pz = Math.sin(ang) * Math.cos(d.phi) * d.radius;
         const [rx, ry, rz] = rotate3D(px, py, pz, d.tiltX, rotY * 0.5, d.tiltZ);
         const s = focal / (focal - rz);
-        const depthNorm = Math.max(0.15, Math.min(0.95, (rz + 100) / 200));
-        ctx.fillStyle = `rgba(${palette.accentRgb}, ${depthNorm * 0.65 * globalAlpha})`;
-        ctx.beginPath();
-        ctx.arc(cx + rx * s, cy + ry * s, d.size * s, 0, Math.PI * 2);
-        ctx.fill();
+        const depthNorm = Math.max(0.15, Math.min(0.95, (rz + 105) / 210));
+        const er = d.size * s * 2.6;
+        ctx.globalAlpha = depthNorm * 0.62 * globalAlpha;
+        ctx.drawImage(stateSprites.accent, cx + rx * s - er, cy + ry * s - er, er * 2, er * 2);
       }
+      ctx.globalAlpha = 1;
 
-      // 7. Central White-Gold Nucleus Flare
-      const coreR = 14 + audio * 10 + pulse * 2;
+      // 8. Central White-Gold Plasma Nucleus Flare
+      const coreR = 16 + audio * 10 + pulse * 2;
       const coreGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreR);
       coreGrad.addColorStop(0, `rgba(${palette.coreRgb}, ${0.95 * globalAlpha})`);
-      coreGrad.addColorStop(0.5, `rgba(${palette.midRgb}, ${0.55 * globalAlpha})`);
+      coreGrad.addColorStop(0.45, `rgba(${palette.midRgb}, ${0.52 * globalAlpha})`);
       coreGrad.addColorStop(1, `rgba(${palette.midRgb}, 0)`);
       ctx.fillStyle = coreGrad;
       ctx.beginPath();
