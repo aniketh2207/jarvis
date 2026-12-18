@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from backend.brain.circuit_breaker import DailyCapExceededError, DailyCircuitBre
 from backend.brain.tool_registry import ToolExecutor  # noqa: E402
 from backend.brain.vertex_client import VertexBrainClient, local_salutation  # noqa: E402
 from backend.config import Settings, load_settings  # noqa: E402
+from backend.daemon import HudEventBroadcaster, create_daemon_app  # noqa: E402
 from backend.db.repository import JarvisRepository  # noqa: E402
 from backend.router.fast_path import FastPathRouter  # noqa: E402
 from backend.system_tools.contracts import ConfirmationGate  # noqa: E402
@@ -53,6 +55,33 @@ def print_cost_report(repo: JarvisRepository, settings: Settings) -> None:
     )
 
 
+def _emit_state(hud: HudEventBroadcaster | None, state: str, detail: str = "") -> None:
+    if hud is not None:
+        hud.emit_state(state, detail)  # type: ignore[arg-type]
+
+
+def _emit_toast(
+    hud: HudEventBroadcaster | None,
+    *,
+    status: str,
+    title: str,
+    message: str,
+    route: str = "",
+    cost_inr: float = 0.0,
+    latency_ms: float = 0.0,
+) -> None:
+    if hud is not None:
+        hud.emit_toast(
+            status=status,
+            title=title,
+            message=message,
+            route=route,
+            cost_inr=cost_inr,
+            latency_ms=latency_ms,
+            duration_ms=3000,
+        )
+
+
 def process_transcript(
     *,
     transcript: str,
@@ -64,6 +93,7 @@ def process_transcript(
     mic_stream: SingleAudioStream | None = None,
     include_salutation: bool = True,
     fast_path: FastPathRouter | None = None,
+    hud: HudEventBroadcaster | None = None,
 ) -> None:
     """Route transcript through confirmation gate, Fast-Path (₹0), or Vertex AI + TTS."""
     confirmation_active = (
@@ -80,11 +110,13 @@ def process_transcript(
                 repo=repo,
                 tts=tts,
                 mic_stream=mic_stream,
+                hud=hud,
             )
             return
 
     # Tier 1: Local Fast-Path Router (₹0, <50 ms)
     if fast_path is not None:
+        _emit_state(hud, "thinking", transcript)
         fp_match = fast_path.route(transcript)
         if fp_match is not None:
             res = fp_match.result
@@ -100,6 +132,11 @@ def process_transcript(
                 error_message=err_msg,
                 latency_ms=stt_ms + fp_match.latency_ms,
             )
+            _emit_state(
+                hud,
+                "error" if status in ("error", "unsupported") else "speaking",
+                spoken_msg,
+            )
             tts_res = tts.speak(
                 spoken_msg,
                 interaction_id=interaction_id,
@@ -113,6 +150,16 @@ def process_transcript(
                 error_message=err_msg,
                 latency_ms=round(total_ms, 2),
             )
+            _emit_toast(
+                hud,
+                status=status,
+                title=fp_match.tool_name.replace("_", " ").title(),
+                message=spoken_msg,
+                route="local_fast_path",
+                cost_inr=tts_res.cost_inr,
+                latency_ms=total_ms,
+            )
+            _emit_state(hud, "idle", "Standing by")
             print(
                 f"[WAKE: {wake_label}] -> "
                 f"[TRANSCRIPT: {transcript!r}] -> "
@@ -138,10 +185,16 @@ def process_transcript(
     )
 
     try:
+        _emit_state(hud, "thinking", transcript)
         brain_resp = brain.generate_reply(
             transcript,
             interaction_id=interaction_id,
             include_salutation=include_salutation,
+        )
+        _emit_state(
+            hud,
+            "error" if brain_resp.final_status in ("error", "unsupported") else "speaking",
+            brain_resp.text,
         )
         tts_res = tts.speak(
             brain_resp.text,
@@ -159,6 +212,17 @@ def process_transcript(
             error_message=brain_resp.error_message,
             latency_ms=round(response_latency_ms, 2),
         )
+
+        _emit_toast(
+            hud,
+            status=brain_resp.final_status,
+            title=tools_label or "Jarvis",
+            message=brain_resp.text,
+            route=route,
+            cost_inr=total_cost_inr,
+            latency_ms=response_latency_ms,
+        )
+        _emit_state(hud, "idle", "Standing by")
 
         route_tag = f"{route} ({tools_label})" if tools_label else route
         print(
@@ -186,6 +250,15 @@ def process_transcript(
             error_message=err_msg,
             latency_ms=round(stt_ms, 2),
         )
+        _emit_state(hud, "error", err_msg)
+        _emit_toast(
+            hud,
+            status="error",
+            title="Daily Cap Reached",
+            message=err_msg,
+            route=route,
+            latency_ms=stt_ms,
+        )
         print(f"[WAKE: {wake_label}] -> [TRANSCRIPT: {transcript!r}] -> [ERROR: {err_msg}]")
         try:
             tts.speak(
@@ -195,6 +268,7 @@ def process_transcript(
             )
         except Exception:
             pass
+        _emit_state(hud, "idle", "Standing by")
     except Exception as exc:
         err_msg = f"{type(exc).__name__}: {exc}"
         repo.update_interaction(
@@ -202,6 +276,15 @@ def process_transcript(
             status="error",
             error_message=err_msg,
             latency_ms=round(stt_ms, 2),
+        )
+        _emit_state(hud, "error", err_msg)
+        _emit_toast(
+            hud,
+            status="error",
+            title="Error",
+            message=err_msg,
+            route=route,
+            latency_ms=stt_ms,
         )
         print(f"[WAKE: {wake_label}] -> [TRANSCRIPT: {transcript!r}] -> [ERROR: {err_msg}]")
         try:
@@ -212,6 +295,7 @@ def process_transcript(
             )
         except Exception:
             pass
+        _emit_state(hud, "idle", "Standing by")
 
 
 DISMISSAL_PHRASES = frozenset({
@@ -340,6 +424,7 @@ def handle_dismissal(
     tts: ChirpTTS,
     mic_stream: SingleAudioStream | None = None,
     wake_label: str = "follow-up",
+    hud: HudEventBroadcaster | None = None,
 ) -> str:
     """Reply with a predefined ₹0 closing line on dismissal (skips TTS if free tier exhausted)."""
     interaction_id = repo.log_interaction(
@@ -351,6 +436,7 @@ def handle_dismissal(
     )
     remaining_free = max(0, tts.free_tier_limit - repo.get_monthly_tts_chars())
     if remaining_free >= len(DISMISSAL_RESPONSE):
+        _emit_state(hud, "speaking", DISMISSAL_RESPONSE)
         tts_res = tts.speak(
             DISMISSAL_RESPONSE,
             interaction_id=interaction_id,
@@ -363,6 +449,16 @@ def handle_dismissal(
             tool_name="dismissal",
             latency_ms=round(total_ms, 2),
         )
+        _emit_toast(
+            hud,
+            status="ok",
+            title="Standing By",
+            message=DISMISSAL_RESPONSE,
+            route="local_fast_path",
+            cost_inr=tts_res.cost_inr,
+            latency_ms=total_ms,
+        )
+        _emit_state(hud, "idle", "Standing by")
         print(
             f"[WAKE: {wake_label}] -> [TRANSCRIPT: {transcript!r}] -> "
             f"[ROUTE: local_fast_path] -> [RESPONSE: {DISMISSAL_RESPONSE!r}] -> "
@@ -375,6 +471,16 @@ def handle_dismissal(
             f"(monthly remaining: {tts_res.free_tier_remaining:,} / {tts.free_tier_limit:,})"
         )
     else:
+        _emit_toast(
+            hud,
+            status="ok",
+            title="Standing By",
+            message=DISMISSAL_RESPONSE,
+            route="local_fast_path",
+            cost_inr=0.0,
+            latency_ms=stt_ms,
+        )
+        _emit_state(hud, "idle", "Standing by")
         print(
             f"[WAKE: {wake_label}] -> [TRANSCRIPT: {transcript!r}] -> "
             f"[ROUTE: local_fast_path] -> [RESPONSE: {DISMISSAL_RESPONSE!r}] -> "
@@ -409,6 +515,7 @@ def handle_wake_only(
     tts: ChirpTTS,
     mic_stream: SingleAudioStream | None = None,
     include_salutation: bool = True,
+    hud: HudEventBroadcaster | None = None,
 ) -> str | None:
     """Speak a brief salutation on first/hourly wake-only, or stay chime-only within cooldown."""
     if not include_salutation:
@@ -424,6 +531,7 @@ def handle_wake_only(
         latency_ms=0.0,
     )
     try:
+        _emit_state(hud, "speaking", greeting_text)
         tts_res = tts.speak(
             greeting_text,
             interaction_id=interaction_id,
@@ -435,6 +543,16 @@ def handle_wake_only(
             tool_name="wake_greeting",
             latency_ms=round(tts_res.first_audio_ms, 2),
         )
+        _emit_toast(
+            hud,
+            status="ok",
+            title="Jarvis",
+            message=greeting_text,
+            route="local_fast_path",
+            cost_inr=tts_res.cost_inr,
+            latency_ms=tts_res.first_audio_ms,
+        )
+        _emit_state(hud, "idle", "Standing by")
         print(
             f"[WAKE: {wake_label}] -> [WAKE-ONLY] -> "
             f"[RESPONSE: {greeting_text!r}] -> "
@@ -452,7 +570,9 @@ def handle_wake_only(
             tool_name="wake_greeting",
             error_message=f"{type(exc).__name__}: {exc}",
         )
+        _emit_state(hud, "error", str(exc))
         print(f"[WAKE: {wake_label}] -> [WAKE-ONLY ERROR: {exc}]")
+        _emit_state(hud, "idle", "Standing by")
     return greeting_text
 
 
@@ -478,6 +598,7 @@ def run_voice_loop(
     brain: VertexBrainClient,
     tts: ChirpTTS,
     fast_path: FastPathRouter | None = None,
+    hud: HudEventBroadcaster | None = None,
     max_turns: int = 0,
     input_device: int | None = None,
     debug_wake: bool = False,
@@ -520,17 +641,30 @@ def run_voice_loop(
             f"model={settings.vertex_model} | voice={settings.tts_voice_name}"
         )
         print(f"Listening for {wake_phrase}... Press Ctrl+C to exit.\n")
+        _emit_state(hud, "idle", "Standing by")
+
+        stop_fn = (lambda: hud.stop_event.is_set()) if hud is not None else None
+        manual_trigger = hud.manual_trigger_event if hud is not None else None
 
         try:
             while max_turns <= 0 or turns < max_turns:
-                detected = wake_session.wait_for_wake_word(debug=debug_wake)
+                if stop_fn is not None and stop_fn():
+                    break
+                _emit_state(hud, "idle", "Standing by")
+                detected = wake_session.wait_for_wake_word(
+                    stop_check=stop_fn,
+                    debug=debug_wake,
+                    manual_trigger=manual_trigger,
+                )
                 if not detected:
                     break
 
+                _emit_state(hud, "listening", "Listening...")
                 audio_f32 = wake_session.capture_utterance(debug=debug_wake)
                 transcript = ""
                 stt_ms = 0.0
                 if audio_f32.size > 0:
+                    _emit_state(hud, "thinking", "Transcribing...")
                     transcript, stt_ms = stt.transcribe(audio_f32)
 
                 if not transcript:
@@ -540,6 +674,7 @@ def run_voice_loop(
                         tts=tts,
                         mic_stream=mic_stream,
                         include_salutation=cooldown.should_greet(),
+                        hud=hud,
                     )
                     cooldown.mark_used()
                 else:
@@ -552,6 +687,7 @@ def run_voice_loop(
                             repo=repo,
                             tts=tts,
                             mic_stream=mic_stream,
+                            hud=hud,
                         )
                         cooldown.mark_used()
                         continue
@@ -567,11 +703,15 @@ def run_voice_loop(
                         mic_stream=mic_stream,
                         include_salutation=cooldown.should_greet(),
                         fast_path=fast_path,
+                        hud=hud,
                     )
                     cooldown.mark_used()
 
                 # Multi-turn follow-up window (₹0 while silent; exits on timeout/dismissal/noise)
                 while settings.follow_up_window_s > 0 and (max_turns <= 0 or turns < max_turns):
+                    if stop_fn is not None and stop_fn():
+                        break
+                    _emit_state(hud, "listening", "Follow-up window...")
                     print(
                         f"  [follow-up] listening for {settings.follow_up_window_s:.1f}s "
                         "(silent or 'thank you' to sleep)...",
@@ -584,8 +724,10 @@ def run_voice_loop(
                     )
                     if followup_f32.size == 0:
                         print("  [follow-up] window closed -> sleep")
+                        _emit_state(hud, "idle", "Standing by")
                         break
 
+                    _emit_state(hud, "thinking", "Transcribing...")
                     followup_text, followup_stt_ms = stt.transcribe(followup_f32)
                     has_pending_confirm = (
                         fast_path is not None
@@ -601,10 +743,12 @@ def run_voice_loop(
                                     repo=repo,
                                     tts=tts,
                                     mic_stream=mic_stream,
+                                    hud=hud,
                                 )
                                 cooldown.mark_used()
                             else:
                                 print(f"  [follow-up] {reason} ({followup_text!r}) -> sleep")
+                                _emit_state(hud, "idle", "Standing by")
                             break
 
                     turns += 1
@@ -618,12 +762,66 @@ def run_voice_loop(
                         mic_stream=mic_stream,
                         include_salutation=False,
                         fast_path=fast_path,
+                        hud=hud,
                     )
                     cooldown.mark_used()
         except KeyboardInterrupt:
             print("\nStopping Jarvis Phase 1 CLI loop.")
         finally:
             wake_session.close()
+
+    return 0
+
+
+def run_daemon(
+    *,
+    settings: Settings,
+    repo: JarvisRepository,
+    brain: VertexBrainClient,
+    tts: ChirpTTS,
+    fast_path: FastPathRouter,
+    ws_port: int,
+    max_turns: int = 0,
+    input_device: int | None = None,
+    debug_wake: bool = False,
+) -> int:
+    """Start the voice loop in a worker thread and serve the FastAPI WebSocket daemon."""
+    import uvicorn
+
+    hud = HudEventBroadcaster()
+    app = create_daemon_app(broadcaster=hud, repository=repo, settings=settings)
+
+    worker = threading.Thread(
+        target=run_voice_loop,
+        kwargs={
+            "settings": settings,
+            "repo": repo,
+            "brain": brain,
+            "tts": tts,
+            "fast_path": fast_path,
+            "hud": hud,
+            "max_turns": max_turns,
+            "input_device": input_device,
+            "debug_wake": debug_wake,
+        },
+        name="jarvis-voice-loop",
+        daemon=True,
+    )
+    worker.start()
+
+    print(
+        f"Starting Jarvis HUD WebSocket daemon on ws://{settings.hud_ws_host}:{ws_port}/ws"
+    )
+    try:
+        uvicorn.run(
+            app,
+            host=settings.hud_ws_host,
+            port=ws_port,
+            log_level="warning",
+        )
+    finally:
+        hud.stop_event.set()
+        worker.join(timeout=2.0)
 
     return 0
 
@@ -674,6 +872,17 @@ def build_parser() -> argparse.ArgumentParser:
         metavar=("ALIAS", "PATH"),
         default=None,
         help="Register or update an allowlisted workspace alias and folder path, then exit",
+    )
+    parser.add_argument(
+        "--daemon",
+        action="store_true",
+        help="Run the voice loop alongside the FastAPI WebSocket daemon for the Tauri HUD",
+    )
+    parser.add_argument(
+        "--ws-port",
+        type=int,
+        default=None,
+        help="Override HUD WebSocket port (default from HUD_WS_PORT / 8765)",
     )
     return parser
 
@@ -742,6 +951,19 @@ def main(argv: list[str] | None = None) -> int:
             fast_path=fast_path,
         )
         return 0
+
+    if args.daemon:
+        return run_daemon(
+            settings=settings,
+            repo=repo,
+            brain=brain,
+            tts=tts,
+            fast_path=fast_path,
+            ws_port=args.ws_port if args.ws_port is not None else settings.hud_ws_port,
+            max_turns=args.max_turns,
+            input_device=args.input_device,
+            debug_wake=args.debug_wake,
+        )
 
     return run_voice_loop(
         settings=settings,

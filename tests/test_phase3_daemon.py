@@ -1,0 +1,87 @@
+"""Unit tests for Phase 3 FastAPI + WebSocket HUD daemon and event broadcaster."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.config import load_settings
+from backend.daemon import HUD_STATES, HudEventBroadcaster, create_daemon_app
+from backend.db.repository import JarvisRepository
+
+
+def test_broadcaster_state_validation_and_toast_payload() -> None:
+    broadcaster = HudEventBroadcaster()
+    assert HUD_STATES == {"idle", "listening", "thinking", "speaking", "error"}
+
+    for state in ("idle", "listening", "thinking", "speaking", "error"):
+        ev = broadcaster.emit_state(state, f"state={state}")  # type: ignore[arg-type]
+        assert ev["type"] == "state"
+        assert ev["state"] == state
+        assert broadcaster.current_state == state
+
+    with pytest.raises(ValueError, match="Invalid HUD state"):
+        broadcaster.emit_state("unknown")  # type: ignore[arg-type]
+
+    toast = broadcaster.emit_toast(
+        status="ok",
+        title="Volume",
+        message="Volume set to 40 percent, sir.",
+        route="local_fast_path",
+        cost_inr=0.0,
+        latency_ms=42.3,
+        duration_ms=3000,
+    )
+    assert toast["type"] == "toast"
+    assert toast["status"] == "ok"
+    assert toast["duration_ms"] == 3000
+    assert toast["cost_inr"] == 0.0
+
+
+def test_daemon_websocket_sync_trigger_and_broadcast(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_file = tmp_path / "jarvis_hud.db"
+    monkeypatch.setenv("DB_PATH", str(db_file))
+    settings = load_settings(env_path=tmp_path / "nonexistent.env")
+    repo = JarvisRepository(db_file)
+    broadcaster = HudEventBroadcaster()
+    app = create_daemon_app(broadcaster=broadcaster, repository=repo, settings=settings)
+
+    with TestClient(app) as client:
+        health = client.get("/health")
+        assert health.status_code == 200
+        assert health.json()["status"] == "ok"
+
+        cost = client.get("/cost-summary")
+        assert cost.status_code == 200
+        assert cost.json()["chirp_free_tier_limit"] == 1_000_000
+
+        with client.websocket_connect("/ws") as ws:
+            initial = ws.receive_json()
+            assert initial["type"] == "state"
+            assert initial["state"] == "idle"
+
+            ws.send_json({"type": "ping"})
+            assert ws.receive_json() == {"type": "pong"}
+
+            ws.send_json({"type": "trigger_listen"})
+            ack = ws.receive_json()
+            assert ack == {"type": "ack", "action": "trigger_listen"}
+            assert broadcaster.manual_trigger_event.is_set() is True
+
+            broadcaster.emit_state("speaking", "Hello sir.")
+            state_msg = ws.receive_json()
+            assert state_msg["type"] == "state"
+            assert state_msg["state"] == "speaking"
+
+            broadcaster.emit_toast(
+                status="unsupported",
+                title="Focus Assist",
+                message="Windows 11 restricts Focus Assist.",
+                route="local_fast_path",
+            )
+            toast_msg = ws.receive_json()
+            assert toast_msg["type"] == "toast"
+            assert toast_msg["status"] == "unsupported"
+            assert toast_msg["duration_ms"] == 3000

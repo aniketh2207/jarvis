@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Default capabilities for the floating Jarvis HUD","local":true,"windows":["main"],"permissions":["core:default","core:window:allow-set-ignore-cursor-events"]}}

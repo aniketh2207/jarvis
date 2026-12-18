@@ -165,8 +165,13 @@ class WakeWordSession:
     def engine_name(self) -> str:
         return self.detector.name
 
-    def wait_for_wake_word(self, stop_check: object = None, debug: bool = False) -> bool:
-        """Block until the wake word is detected on the shared stream, or stop_check returns True."""
+    def wait_for_wake_word(
+        self,
+        stop_check: object = None,
+        debug: bool = False,
+        manual_trigger: object = None,
+    ) -> bool:
+        """Block until wake word is detected, manual_trigger is set, or stop_check returns True."""
         chunk_size = self.detector.chunk_samples
         acc = np.empty(0, dtype=np.int16)
         self.detector.reset()
@@ -177,6 +182,10 @@ class WakeWordSession:
         while True:
             if callable(stop_check) and stop_check():
                 return False
+            if manual_trigger is not None and manual_trigger.is_set():
+                manual_trigger.clear()
+                del acc
+                return True
 
             frame = self.stream.read_frame(timeout=0.25)
             if frame is None:

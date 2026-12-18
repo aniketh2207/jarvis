@@ -28,3 +28,8 @@ logs/
 *.log
 .DS_Store
 Thumbs.db
+
+# Tauri / React HUD build artifacts
+hud/node_modules/
+hud/dist/
+hud/src-tauri/target/

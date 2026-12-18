@@ -57,6 +57,8 @@ class Settings:
     google_cloud_location: str
     vertex_model: str
     tts_voice_name: str
+    hud_ws_host: str
+    hud_ws_port: int
     chirp_free_tier_chars_per_month: int = CHIRP_FREE_TIER_CHARS_PER_MONTH
 
 
@@ -124,6 +126,11 @@ def load_settings(env_path: Path | None = None) -> Settings:
         raw_project if raw_project and raw_project != "your-gcp-project-id" else None
     )
 
+    hud_ws_host = os.getenv("HUD_WS_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    hud_ws_port = int(os.getenv("HUD_WS_PORT", "8765"))
+    if not (1 <= hud_ws_port <= 65535):
+        raise ValueError("HUD_WS_PORT must be in [1, 65535]")
+
     return Settings(
         project_root=PROJECT_ROOT,
         db_path=db_path,
@@ -149,4 +156,6 @@ def load_settings(env_path: Path | None = None) -> Settings:
         google_cloud_location=os.getenv("GOOGLE_CLOUD_LOCATION", "global").strip(),
         vertex_model=os.getenv("VERTEX_MODEL", "gemini-3.5-flash-lite").strip(),
         tts_voice_name=os.getenv("TTS_VOICE_NAME", "en-GB-Chirp3-HD-Charon").strip(),
+        hud_ws_host=hud_ws_host,
+        hud_ws_port=hud_ws_port,
     )
