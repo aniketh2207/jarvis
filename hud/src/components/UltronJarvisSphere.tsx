@@ -232,24 +232,32 @@ export function UltronJarvisSphere({
   state,
   connected,
   audioLevel,
+  logicalSize = 460,
   onEngageVoice,
   onStartDrag,
+  onResizeDelta,
 }: {
   state: OrbState;
   connected: boolean;
   audioLevel: number;
+  logicalSize?: number;
   onEngageVoice: () => void;
   onStartDrag: () => void;
+  onResizeDelta?: (delta: number) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef<OrbState>(state);
   const connectedRef = useRef<boolean>(connected);
   const targetAudioRef = useRef<number>(audioLevel);
   const smoothAudioRef = useRef<number>(0);
+  const logicalSizeRef = useRef<number>(logicalSize);
+  const onResizeDeltaRef = useRef(onResizeDelta);
 
   stateRef.current = state;
   connectedRef.current = connected;
   targetAudioRef.current = audioLevel;
+  logicalSizeRef.current = logicalSize;
+  onResizeDeltaRef.current = onResizeDelta;
 
   const dragOriginRef = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
 
@@ -259,12 +267,19 @@ export function UltronJarvisSphere({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const logicalSize = 460;
     const baseSize = 230;
-    const geomScale = logicalSize / baseSize;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    canvas.width = logicalSize * dpr;
-    canvas.height = logicalSize * dpr;
+    let activeLogicalSize = logicalSizeRef.current;
+    let activeDpr = Math.min(2, window.devicePixelRatio || 1);
+    let geomScale = activeLogicalSize / baseSize;
+    canvas.width = Math.round(activeLogicalSize * activeDpr);
+    canvas.height = Math.round(activeLogicalSize * activeDpr);
+
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey || !onResizeDeltaRef.current) return;
+      e.preventDefault();
+      onResizeDeltaRef.current(e.deltaY < 0 ? 0.08 : -0.08);
+    };
+    canvas.addEventListener("wheel", onWheel, { passive: false });
 
     const nodes = [
       ...buildFibonacciShell(56, 34, 0),
@@ -341,7 +356,17 @@ export function UltronJarvisSphere({
                 : 0.68;
       timeAcc += dt * speedMult;
 
-      ctx.setTransform(dpr * geomScale, 0, 0, dpr * geomScale, 0, 0);
+      const nextLogical = logicalSizeRef.current;
+      const nextDpr = Math.min(2, window.devicePixelRatio || 1);
+      if (nextLogical !== activeLogicalSize || nextDpr !== activeDpr) {
+        activeLogicalSize = nextLogical;
+        activeDpr = nextDpr;
+        geomScale = activeLogicalSize / baseSize;
+        canvas.width = Math.round(activeLogicalSize * activeDpr);
+        canvas.height = Math.round(activeLogicalSize * activeDpr);
+      }
+
+      ctx.setTransform(activeDpr * geomScale, 0, 0, activeDpr * geomScale, 0, 0);
       ctx.clearRect(0, 0, baseSize, baseSize);
       ctx.globalCompositeOperation = "lighter";
       ctx.lineCap = "round";
@@ -644,7 +669,10 @@ export function UltronJarvisSphere({
     };
 
     raf = window.requestAnimationFrame(render);
-    return () => window.cancelAnimationFrame(raf);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      canvas.removeEventListener("wheel", onWheel);
+    };
   }, []);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -687,11 +715,12 @@ export function UltronJarvisSphere({
     <canvas
       ref={canvasRef}
       className="ultron-sphere-canvas"
+      style={{ width: `${logicalSize}px`, height: `${logicalSize}px` }}
       onPointerDown={handlePointerDown}
       title={
         connected
-          ? "Click to speak to J.A.R.V.I.S. • Drag anywhere on the sphere to move"
-          : "J.A.R.V.I.S. daemon offline • Drag to move"
+          ? "Click to speak • Drag to move • Ctrl+Scroll to resize"
+          : "J.A.R.V.I.S. daemon offline • Drag to move • Ctrl+Scroll to resize"
       }
     />
   );

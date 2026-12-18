@@ -67,6 +67,14 @@ const WS_URL =
   import.meta.env.VITE_JARVIS_WS_URL ?? "ws://127.0.0.1:8765/ws";
 const HTTP_BASE = WS_URL.replace(/^ws(s?):\/\//, "http$1://").replace(/\/ws$/, "");
 
+const BASE_SPHERE_SIZE = 460;
+const MIN_HUD_SCALE = 0.5;
+const MAX_HUD_SCALE = 1.8;
+const SCALE_PRESETS = [0.7, 1.0, 1.3, 1.6];
+
+const clampHudScale = (s: number) =>
+  Math.round(Math.min(MAX_HUD_SCALE, Math.max(MIN_HUD_SCALE, s)) * 100) / 100;
+
 const STATE_LABELS: Record<OrbState, string> = {
   idle: "STANDBY",
   listening: "LISTENING",
@@ -90,6 +98,10 @@ export default function App() {
   const [toast, setToast] = useState<ToastEvent | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetryEvent | null>(null);
   const [recent, setRecent] = useState<RecentInteraction[]>([]);
+  const [hudScale, setHudScale] = useState<number>(1.0);
+
+  const hudScaleRef = useRef<number>(1.0);
+  hudScaleRef.current = hudScale;
 
   const wsRef = useRef<WebSocket | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -147,10 +159,47 @@ export default function App() {
   }, [expanded]);
 
   useEffect(() => {
+    invoke<number>("get_hud_scale")
+      .then((saved) => {
+        if (typeof saved === "number" && Number.isFinite(saved)) {
+          const clamped = clampHudScale(saved);
+          hudScaleRef.current = clamped;
+          setHudScale(clamped);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const applyHudScale = useCallback((nextScale: number) => {
+    const clamped = clampHudScale(nextScale);
+    hudScaleRef.current = clamped;
+    setHudScale(clamped);
+    invoke<number>("set_hud_scale", { scale: clamped })
+      .then((resolved) => {
+        if (typeof resolved === "number" && Number.isFinite(resolved)) {
+          hudScaleRef.current = resolved;
+          setHudScale(resolved);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const adjustHudScale = useCallback(
+    (delta: number) => {
+      applyHudScale(hudScaleRef.current + delta);
+    },
+    [applyHudScale],
+  );
+
+  useEffect(() => {
     syncInteractiveRegions();
     const id = window.setTimeout(syncInteractiveRegions, 60);
-    return () => window.clearTimeout(id);
-  }, [expanded, toast, telemetry, syncInteractiveRegions]);
+    window.addEventListener("resize", syncInteractiveRegions);
+    return () => {
+      window.clearTimeout(id);
+      window.removeEventListener("resize", syncInteractiveRegions);
+    };
+  }, [expanded, toast, telemetry, hudScale, syncInteractiveRegions]);
 
   useEffect(() => {
     let closedByCleanup = false;
@@ -235,6 +284,8 @@ export default function App() {
 
   const effectiveState: OrbState = connected ? orbState : "idle";
   const statusLabel = connected ? STATE_LABELS[effectiveState] : "OFFLINE";
+  const spherePx = Math.round(BASE_SPHERE_SIZE * hudScale);
+  const scalePct = Math.round(hudScale * 100);
 
   return (
     <div className={`ultron-hud state-${effectiveState}`}>
@@ -304,6 +355,22 @@ export default function App() {
               </div>
             </div>
 
+            <div className="drawer-size-row">
+              <span className="m-lbl">HUD</span>
+              <div className="drawer-size-presets">
+                {SCALE_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`micro-btn ${Math.abs(hudScale - preset) < 0.03 ? "active" : ""}`}
+                    onClick={() => applyHudScale(preset)}
+                  >
+                    {Math.round(preset * 100)}%
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="drawer-foot">
               <span>
                 CHIRP FREE:{" "}
@@ -358,20 +425,54 @@ export default function App() {
       </div>
 
       {/* Right side: Pure floating 3D Age of Ultron Golden Neural Sphere */}
-      <div className="holo-right">
-        <div ref={sphereZoneRef} className="sphere-zone">
+      <div className="holo-right" style={{ width: `${spherePx}px` }}>
+        <div
+          ref={sphereZoneRef}
+          className="sphere-zone"
+          style={{ width: `${spherePx}px`, height: `${spherePx}px` }}
+        >
           <UltronJarvisSphere
             state={effectiveState}
             connected={connected}
             audioLevel={audioLevel}
+            logicalSize={spherePx}
             onEngageVoice={handleEngageVoice}
             onStartDrag={handleStartDrag}
+            onResizeDelta={adjustHudScale}
           />
         </div>
 
         <div ref={metaBarRef} className="sphere-meta-bar">
           <span className={`status-dot ${connected ? "on" : "off"}`} />
           <span className="status-txt">{statusLabel}</span>
+          <div className="size-controls" role="group" aria-label="HUD Size">
+            <button
+              type="button"
+              className="micro-btn size-btn"
+              onClick={() => adjustHudScale(-0.1)}
+              disabled={hudScale <= MIN_HUD_SCALE}
+              title="Decrease HUD size (-10%)"
+            >
+              −
+            </button>
+            <button
+              type="button"
+              className="micro-btn size-readout"
+              onClick={() => applyHudScale(1.0)}
+              title="Reset HUD size to 100%"
+            >
+              {scalePct}%
+            </button>
+            <button
+              type="button"
+              className="micro-btn size-btn"
+              onClick={() => adjustHudScale(0.1)}
+              disabled={hudScale >= MAX_HUD_SCALE}
+              title="Increase HUD size (+10%)"
+            >
+              +
+            </button>
+          </div>
           <button
             type="button"
             className="micro-btn"
