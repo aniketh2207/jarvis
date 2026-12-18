@@ -179,7 +179,9 @@ export function UltronJarvisSphere({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const logicalSize = 230;
+    const logicalSize = 310;
+    const baseSize = 230;
+    const geomScale = logicalSize / baseSize;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     canvas.width = logicalSize * dpr;
     canvas.height = logicalSize * dpr;
@@ -210,8 +212,8 @@ export function UltronJarvisSphere({
       lineWidth: number,
       dashed: boolean,
     ) => {
-      const cx = logicalSize * 0.5;
-      const cy = logicalSize * 0.5;
+      const cx = baseSize * 0.5;
+      const cy = baseSize * 0.5;
       const focal = 360;
       ctx.beginPath();
       for (let i = 0; i <= segments; i++) {
@@ -260,12 +262,12 @@ export function UltronJarvisSphere({
                 : 0.72;
       timeAcc += dt * speedMult;
 
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, logicalSize, logicalSize);
+      ctx.setTransform(dpr * geomScale, 0, 0, dpr * geomScale, 0, 0);
+      ctx.clearRect(0, 0, baseSize, baseSize);
       ctx.globalCompositeOperation = "lighter";
 
-      const cx = logicalSize * 0.5;
-      const cy = logicalSize * 0.5;
+      const cx = baseSize * 0.5;
+      const cy = baseSize * 0.5;
       const focal = 360;
       const globalAlpha = isOnline ? 1.0 : 0.45;
 

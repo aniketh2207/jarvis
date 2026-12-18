@@ -259,7 +259,7 @@ fn configure_windows_hud(window: &tauri::WebviewWindow, shared: &HudSharedState)
                 if win_width <= 0.0 {
                     continue;
                 }
-                let scale = win_width / 560.0;
+                let scale = win_width / 640.0;
                 let lx = (cursor.x - rect.left) as f64 / scale;
                 let ly = (cursor.y - rect.top) as f64 / scale;
 
@@ -300,9 +300,9 @@ pub fn run() {
         .setup(|app| {
             let default_regions = vec![HudRegion {
                 x: 316.0,
-                y: 70.0,
-                width: 230.0,
-                height: 230.0,
+                y: 50.0,
+                width: 310.0,
+                height: 310.0,
                 circle: true,
             }];
             let pos_file = app

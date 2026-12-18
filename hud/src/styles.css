@@ -13,8 +13,8 @@ body,
 #root {
   margin: 0;
   padding: 0;
-  width: 560px;
-  height: 390px;
+  width: 640px;
+  height: 440px;
   overflow: hidden;
   background: transparent;
   user-select: none;
@@ -22,8 +22,8 @@ body,
 }
 
 .ultron-hud {
-  width: 560px;
-  height: 390px;
+  width: 640px;
+  height: 440px;
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -44,7 +44,7 @@ body,
 }
 
 .holo-right {
-  width: 230px;
+  width: 310px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -53,16 +53,16 @@ body,
 }
 
 .sphere-zone {
-  width: 230px;
-  height: 230px;
+  width: 310px;
+  height: 310px;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
 .ultron-sphere-canvas {
-  width: 230px;
-  height: 230px;
+  width: 310px;
+  height: 310px;
   cursor: grab;
   display: block;
 }
