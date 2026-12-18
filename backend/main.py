@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 # Allow direct execution via `python backend/main.py` as well as `python -m backend.main`
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -66,6 +67,7 @@ def _emit_toast(
     status: str,
     title: str,
     message: str,
+    transcript: str = "",
     route: str = "",
     cost_inr: float = 0.0,
     latency_ms: float = 0.0,
@@ -75,11 +77,34 @@ def _emit_toast(
             status=status,
             title=title,
             message=message,
+            transcript=transcript,
             route=route,
             cost_inr=cost_inr,
             latency_ms=latency_ms,
-            duration_ms=3000,
+            duration_ms=4500,
         )
+
+
+def _speak_with_hud(
+    tts: ChirpTTS,
+    text: str,
+    *,
+    interaction_id: int | None,
+    mic_stream: SingleAudioStream | None,
+    hud: HudEventBroadcaster | None,
+) -> Any:
+    if hud is not None:
+        return tts.speak(
+            text,
+            interaction_id=interaction_id,
+            mic_stream=mic_stream,
+            on_level=lambda lvl: hud.emit_audio_level(lvl, source="tts"),
+        )
+    return tts.speak(
+        text,
+        interaction_id=interaction_id,
+        mic_stream=mic_stream,
+    )
 
 
 def process_transcript(
@@ -137,10 +162,12 @@ def process_transcript(
                 "error" if status in ("error", "unsupported") else "speaking",
                 spoken_msg,
             )
-            tts_res = tts.speak(
+            tts_res = _speak_with_hud(
+                tts,
                 spoken_msg,
                 interaction_id=interaction_id,
                 mic_stream=mic_stream,
+                hud=hud,
             )
             total_ms = stt_ms + fp_match.latency_ms + tts_res.first_audio_ms
             repo.update_interaction(
@@ -155,6 +182,7 @@ def process_transcript(
                 status=status,
                 title=fp_match.tool_name.replace("_", " ").title(),
                 message=spoken_msg,
+                transcript=transcript,
                 route="local_fast_path",
                 cost_inr=tts_res.cost_inr,
                 latency_ms=total_ms,
@@ -196,10 +224,12 @@ def process_transcript(
             "error" if brain_resp.final_status in ("error", "unsupported") else "speaking",
             brain_resp.text,
         )
-        tts_res = tts.speak(
+        tts_res = _speak_with_hud(
+            tts,
             brain_resp.text,
             interaction_id=interaction_id,
             mic_stream=mic_stream,
+            hud=hud,
         )
         response_latency_ms = stt_ms + brain_resp.latency_ms + tts_res.first_audio_ms
         total_cost_inr = brain_resp.cost_inr + tts_res.cost_inr
@@ -218,6 +248,7 @@ def process_transcript(
             status=brain_resp.final_status,
             title=tools_label or "Jarvis",
             message=brain_resp.text,
+            transcript=transcript,
             route=route,
             cost_inr=total_cost_inr,
             latency_ms=response_latency_ms,
@@ -437,10 +468,12 @@ def handle_dismissal(
     remaining_free = max(0, tts.free_tier_limit - repo.get_monthly_tts_chars())
     if remaining_free >= len(DISMISSAL_RESPONSE):
         _emit_state(hud, "speaking", DISMISSAL_RESPONSE)
-        tts_res = tts.speak(
+        tts_res = _speak_with_hud(
+            tts,
             DISMISSAL_RESPONSE,
             interaction_id=interaction_id,
             mic_stream=mic_stream,
+            hud=hud,
         )
         total_ms = stt_ms + tts_res.first_audio_ms
         repo.update_interaction(
@@ -454,6 +487,7 @@ def handle_dismissal(
             status="ok",
             title="Standing By",
             message=DISMISSAL_RESPONSE,
+            transcript=transcript,
             route="local_fast_path",
             cost_inr=tts_res.cost_inr,
             latency_ms=total_ms,
@@ -532,10 +566,12 @@ def handle_wake_only(
     )
     try:
         _emit_state(hud, "speaking", greeting_text)
-        tts_res = tts.speak(
+        tts_res = _speak_with_hud(
+            tts,
             greeting_text,
             interaction_id=interaction_id,
             mic_stream=mic_stream,
+            hud=hud,
         )
         repo.update_interaction(
             interaction_id,
@@ -660,7 +696,11 @@ def run_voice_loop(
                     break
 
                 _emit_state(hud, "listening", "Listening...")
-                audio_f32 = wake_session.capture_utterance(debug=debug_wake)
+                mic_level_cb = (lambda lvl: hud.emit_audio_level(lvl, source="mic")) if hud is not None else None
+                audio_f32 = wake_session.capture_utterance(
+                    debug=debug_wake,
+                    on_level=mic_level_cb,
+                )
                 transcript = ""
                 stt_ms = 0.0
                 if audio_f32.size > 0:
@@ -721,6 +761,7 @@ def run_voice_loop(
                         debug=debug_wake,
                         play_chime=False,
                         speech_start_timeout_s=settings.follow_up_window_s,
+                        on_level=mic_level_cb,
                     )
                     if followup_f32.size == 0:
                         print("  [follow-up] window closed -> sleep")

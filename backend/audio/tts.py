@@ -5,9 +5,10 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
-from typing import Iterator
+from typing import Callable, Iterator
 
 import google.auth
+import numpy as np
 import sounddevice as sd
 from google.cloud import texttospeech
 
@@ -78,7 +79,12 @@ class ChirpTTS:
             input=texttospeech.StreamingSynthesisInput(text=text)
         )
 
-    def _play_streaming(self, text: str, t0: float) -> float:
+    def _play_streaming(
+        self,
+        text: str,
+        t0: float,
+        on_level: Callable[[float], None] | None = None,
+    ) -> float:
         responses = self._client.streaming_synthesize(requests=self._stream_requests(text))
         first_audio_ms: float | None = None
         with sd.RawOutputStream(
@@ -90,10 +96,22 @@ class ChirpTTS:
                 if response.audio_content:
                     if first_audio_ms is None:
                         first_audio_ms = (time.perf_counter() - t0) * 1000.0
+                    if on_level is not None:
+                        samples = np.frombuffer(response.audio_content, dtype=np.int16)
+                        if samples.size > 0:
+                            rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
+                            on_level(min(1.0, rms / 5000.0))
                     out_stream.write(response.audio_content)
+        if on_level is not None:
+            on_level(0.0)
         return first_audio_ms if first_audio_ms is not None else (time.perf_counter() - t0) * 1000.0
 
-    def _play_unary_fallback(self, text: str, t0: float) -> float:
+    def _play_unary_fallback(
+        self,
+        text: str,
+        t0: float,
+        on_level: Callable[[float], None] | None = None,
+    ) -> float:
         response = self._client.synthesize_speech(
             input=texttospeech.SynthesisInput(text=text),
             voice=texttospeech.VoiceSelectionParams(
@@ -115,7 +133,17 @@ class ChirpTTS:
             channels=1,
             dtype="int16",
         ) as out_stream:
-            out_stream.write(pcm_bytes)
+            chunk_bytes = 2400  # 50ms @ 24kHz int16
+            for i in range(0, len(pcm_bytes), chunk_bytes):
+                slice_bytes = pcm_bytes[i : i + chunk_bytes]
+                if on_level is not None:
+                    samples = np.frombuffer(slice_bytes, dtype=np.int16)
+                    if samples.size > 0:
+                        rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
+                        on_level(min(1.0, rms / 5000.0))
+                out_stream.write(slice_bytes)
+        if on_level is not None:
+            on_level(0.0)
         return first_audio_ms
 
     def speak(
@@ -124,6 +152,7 @@ class ChirpTTS:
         *,
         interaction_id: int | None = None,
         mic_stream: SingleAudioStream | None = None,
+        on_level: Callable[[float], None] | None = None,
     ) -> TTSResult:
         """Synthesize `text` via Chirp 3: HD, play over default speakers, and log cost_ledger."""
         cleaned = text.strip()
@@ -155,13 +184,13 @@ class ChirpTTS:
         t0 = time.perf_counter()
         try:
             try:
-                first_audio_ms = self._play_streaming(cleaned, t0)
+                first_audio_ms = self._play_streaming(cleaned, t0, on_level=on_level)
             except Exception as stream_exc:
                 logger.warning(
                     "Chirp 3 streaming_synthesize failed (%s); falling back to synthesize_speech",
                     stream_exc,
                 )
-                first_audio_ms = self._play_unary_fallback(cleaned, t0)
+                first_audio_ms = self._play_unary_fallback(cleaned, t0, on_level=on_level)
         finally:
             if mic_stream is not None:
                 # Allow Bluetooth/speaker room tail to decay before re-enabling mic capture

@@ -29,14 +29,16 @@ def test_broadcaster_state_validation_and_toast_payload() -> None:
         status="ok",
         title="Volume",
         message="Volume set to 40 percent, sir.",
+        transcript="set volume to 40",
         route="local_fast_path",
         cost_inr=0.0,
         latency_ms=42.3,
-        duration_ms=3000,
+        duration_ms=4500,
     )
     assert toast["type"] == "toast"
     assert toast["status"] == "ok"
-    assert toast["duration_ms"] == 3000
+    assert toast["transcript"] == "set volume to 40"
+    assert toast["duration_ms"] == 4500
     assert toast["cost_inr"] == 0.0
 
 
@@ -57,10 +59,22 @@ def test_daemon_websocket_sync_trigger_and_broadcast(tmp_path: Path, monkeypatch
         assert cost.status_code == 200
         assert cost.json()["chirp_free_tier_limit"] == 1_000_000
 
+        telem = client.get("/telemetry")
+        assert telem.status_code == 200
+        assert "cpu_percent" in telem.json()
+        assert "ram_percent" in telem.json()
+
+        recent = client.get("/recent")
+        assert recent.status_code == 200
+        assert isinstance(recent.json(), list)
+
         with client.websocket_connect("/ws") as ws:
             initial = ws.receive_json()
             assert initial["type"] == "state"
             assert initial["state"] == "idle"
+
+            init_telem = ws.receive_json()
+            assert init_telem["type"] == "telemetry"
 
             ws.send_json({"type": "ping"})
             assert ws.receive_json() == {"type": "pong"}
@@ -75,6 +89,11 @@ def test_daemon_websocket_sync_trigger_and_broadcast(tmp_path: Path, monkeypatch
             assert state_msg["type"] == "state"
             assert state_msg["state"] == "speaking"
 
+            broadcaster.emit_audio_level(0.75, source="tts")
+            level_msg = ws.receive_json()
+            assert level_msg["type"] == "audio_level"
+            assert level_msg["level"] == 0.75
+
             broadcaster.emit_toast(
                 status="unsupported",
                 title="Focus Assist",
@@ -84,4 +103,4 @@ def test_daemon_websocket_sync_trigger_and_broadcast(tmp_path: Path, monkeypatch
             toast_msg = ws.receive_json()
             assert toast_msg["type"] == "toast"
             assert toast_msg["status"] == "unsupported"
-            assert toast_msg["duration_ms"] == 3000
+            assert toast_msg["duration_ms"] == 4500

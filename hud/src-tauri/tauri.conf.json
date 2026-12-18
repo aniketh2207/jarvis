@@ -14,8 +14,8 @@
       {
         "label": "main",
         "title": "J.A.R.V.I.S.",
-        "width": 430,
-        "height": 150,
+        "width": 580,
+        "height": 410,
         "transparent": true,
         "decorations": false,
         "alwaysOnTop": true,

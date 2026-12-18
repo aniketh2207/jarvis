@@ -229,6 +229,7 @@ class WakeWordSession:
         debug: bool = False,
         play_chime: bool = True,
         speech_start_timeout_s: float | None = None,
+        on_level: object = None,
     ) -> np.ndarray:
         """Optionally play wake chime, then capture a spoken command until VAD silence timeout.
 
@@ -291,6 +292,9 @@ class WakeWordSession:
                     acc = acc[vad_chunk:]
 
                     rms = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
+                    if callable(on_level):
+                        norm_lvl = max(0.0, min(1.0, (rms - self.noise_floor_rms) / 350.0))
+                        on_level(norm_lvl)
                     boosted = np.clip(
                         chunk.astype(np.float32) * preamp_gain, -32767.0, 32767.0
                     ).astype(np.int16)
@@ -346,6 +350,8 @@ class WakeWordSession:
 
             return audio_f32
         finally:
+            if callable(on_level):
+                on_level(0.0)
             captured_chunks.clear()
             pre_speech_chunks.clear()
             del acc
