@@ -409,13 +409,13 @@ def handle_wake_only(
     tts: ChirpTTS,
     mic_stream: SingleAudioStream | None = None,
     include_salutation: bool = True,
-) -> str:
-    """Speak a greeting when woken with no command (salutation only outside cooldown)."""
-    greeting_text = (
-        f"{local_salutation()} sir, what can I do for you?"
-        if include_salutation
-        else "What can I do for you, sir?"
-    )
+) -> str | None:
+    """Speak a brief salutation on first/hourly wake-only, or stay chime-only within cooldown."""
+    if not include_salutation:
+        print(f"[WAKE: {wake_label}] -> [CHIME ONLY -> LISTENING]")
+        return None
+
+    greeting_text = f"{local_salutation()}, sir."
     interaction_id = repo.log_interaction(
         raw_transcript="[wake-only]",
         route="local_fast_path",

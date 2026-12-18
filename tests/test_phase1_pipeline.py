@@ -334,7 +334,7 @@ def test_handle_wake_only_greets_and_logs(
         tts=tts,  # type: ignore[arg-type]
     )
 
-    assert greeting.endswith("sir, what can I do for you?")
+    assert greeting is not None and greeting.endswith(", sir.")
     assert tts.spoken == [greeting]
     out = capsys.readouterr().out
     assert "[WAKE-ONLY]" in out
@@ -415,7 +415,8 @@ def test_greeting_cooldown_one_hour_and_wake_only_within_window(tmp_path: Path) 
         tts=tts,  # type: ignore[arg-type]
         include_salutation=False,
     )
-    assert reply_within == "What can I do for you, sir?"
+    assert reply_within is None
+    assert tts.spoken == []
 
 
 def test_process_transcript_never_calls_vertex_on_dismissal(tmp_path: Path) -> None:
