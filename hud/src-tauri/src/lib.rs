@@ -197,7 +197,9 @@ fn configure_windows_hud(window: &tauri::WebviewWindow, shared: &HudSharedState)
                         && saved.y >= vy
                         && saved.y <= vy + vh - 60
                     {
-                        let _ = window.set_position(PhysicalPosition::new(saved.x, saved.y));
+                        let clamped_x = saved.x.min(vx + vw - outer_size.width as i32 - 12).max(vx);
+                        let clamped_y = saved.y.min(vy + vh - outer_size.height as i32 - 12).max(vy);
+                        let _ = window.set_position(PhysicalPosition::new(clamped_x, clamped_y));
                         placed = true;
                     }
                 }
@@ -259,7 +261,7 @@ fn configure_windows_hud(window: &tauri::WebviewWindow, shared: &HudSharedState)
                 if win_width <= 0.0 {
                     continue;
                 }
-                let scale = win_width / 640.0;
+                let scale = win_width / 820.0;
                 let lx = (cursor.x - rect.left) as f64 / scale;
                 let ly = (cursor.y - rect.top) as f64 / scale;
 
@@ -299,10 +301,10 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let default_regions = vec![HudRegion {
-                x: 316.0,
-                y: 50.0,
-                width: 310.0,
-                height: 310.0,
+                x: 346.0,
+                y: 26.0,
+                width: 460.0,
+                height: 460.0,
                 circle: true,
             }];
             let pos_file = app

@@ -79,7 +79,7 @@ function buildFibonacciShell(count: number, radius: number, shell: number): Sphe
       bz: Math.sin(theta) * r * radius,
       shell,
       phase: (i * 1.618) % (Math.PI * 2),
-      size: shell === 0 ? 1.55 : shell === 1 ? 1.35 : 1.0,
+      size: shell === 0 ? 1.18 : shell === 1 ? 1.02 : 0.78,
     });
   }
   return nodes;
@@ -89,13 +89,13 @@ function buildDust(count: number): DustParticle[] {
   const out: DustParticle[] = [];
   for (let i = 0; i < count; i++) {
     out.push({
-      radius: 78 + ((i * 23) % 24),
+      radius: 94 + ((i * 19) % 18),
       theta: ((i * 2.399) % (Math.PI * 2)),
       phi: (((i * 17) % 100) / 100 - 0.5) * 1.4,
       speed: (0.28 + ((i * 7) % 10) * 0.045) * (i % 2 === 0 ? 1 : -1),
       tiltX: ((i % 5) - 2) * 0.25,
       tiltZ: (((i * 3) % 7) - 3) * 0.22,
-      size: 0.7 + ((i * 5) % 4) * 0.28,
+      size: 0.7 + ((i * 5) % 4) * 0.24,
     });
   }
   return out;
@@ -105,8 +105,8 @@ function buildNeighborPairs(nodes: SphereNode[], maxDist: number): Array<[number
   const pairs: Array<[number, number]> = [];
   const maxDistSq = maxDist * maxDist;
   for (let i = 0; i < nodes.length; i++) {
-    if (nodes[i].shell === 2) continue;
     let links = 0;
+    const shellLimit = nodes[i].shell === 2 ? 3 : 4;
     for (let j = i + 1; j < nodes.length; j++) {
       if (nodes[j].shell !== nodes[i].shell) continue;
       const dx = nodes[i].bx - nodes[j].bx;
@@ -115,7 +115,7 @@ function buildNeighborPairs(nodes: SphereNode[], maxDist: number): Array<[number
       if (dx * dx + dy * dy + dz * dz <= maxDistSq) {
         pairs.push([i, j]);
         links += 1;
-        if (links >= 4) break;
+        if (links >= shellLimit) break;
       }
     }
   }
@@ -179,7 +179,7 @@ export function UltronJarvisSphere({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const logicalSize = 310;
+    const logicalSize = 460;
     const baseSize = 230;
     const geomScale = logicalSize / baseSize;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -187,12 +187,12 @@ export function UltronJarvisSphere({
     canvas.height = logicalSize * dpr;
 
     const nodes = [
-      ...buildFibonacciShell(48, 25, 0),
-      ...buildFibonacciShell(112, 54, 1),
-      ...buildFibonacciShell(52, 74, 2),
+      ...buildFibonacciShell(52, 34, 0),
+      ...buildFibonacciShell(120, 68, 1),
+      ...buildFibonacciShell(92, 92, 2),
     ];
-    const pairs = buildNeighborPairs(nodes, 23);
-    const dust = buildDust(68);
+    const pairs = buildNeighborPairs(nodes, 34);
+    const dust = buildDust(72);
 
     const projected = new Array<{ x: number; y: number; z: number; scale: number }>(
       nodes.length,
@@ -273,11 +273,11 @@ export function UltronJarvisSphere({
 
       // 1. Volumetric Age of Ultron Golden Halo
       const pulse = 0.5 + 0.5 * Math.sin(timeAcc * 2.1);
-      const haloRadius = 86 + audio * 20 + pulse * 6;
-      const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, haloRadius);
+      const haloRadius = 104 + audio * 12 + pulse * 5;
+      const grad = ctx.createRadialGradient(cx, cy, 6, cx, cy, haloRadius);
       grad.addColorStop(0, `rgba(${palette.coreRgb}, ${(0.55 + audio * 0.35) * globalAlpha})`);
-      grad.addColorStop(0.24, `rgba(${palette.midRgb}, ${(0.36 + audio * 0.28) * globalAlpha})`);
-      grad.addColorStop(0.62, `rgba(${palette.outerRgb}, ${(0.12 + audio * 0.12) * globalAlpha})`);
+      grad.addColorStop(0.28, `rgba(${palette.midRgb}, ${(0.36 + audio * 0.28) * globalAlpha})`);
+      grad.addColorStop(0.68, `rgba(${palette.outerRgb}, ${(0.14 + audio * 0.12) * globalAlpha})`);
       grad.addColorStop(1, `rgba(${palette.outerRgb}, 0)`);
       ctx.fillStyle = grad;
       ctx.beginPath();
@@ -286,33 +286,33 @@ export function UltronJarvisSphere({
 
       // 2. Intersecting 3D Geodesic / Orbital Wireframes
       drawRing3D(
-        78 + audio * 5,
+        98 + audio * 5,
         0.55 + timeAcc * 0.32,
         timeAcc * 0.45,
         0.2,
         72,
-        `rgba(${palette.accentRgb}, ${0.32 * globalAlpha})`,
-        1.0,
+        `rgba(${palette.accentRgb}, ${0.34 * globalAlpha})`,
+        0.9,
         true,
       );
       drawRing3D(
-        68 + audio * 4,
+        86 + audio * 4,
         -0.8 + timeAcc * 0.22,
         -timeAcc * 0.52,
         0.65,
         72,
-        `rgba(${palette.midRgb}, ${0.42 * globalAlpha})`,
-        1.15,
+        `rgba(${palette.midRgb}, ${0.44 * globalAlpha})`,
+        1.05,
         false,
       );
       drawRing3D(
-        89 + audio * 7,
+        106 + audio * 6,
         1.15,
         timeAcc * 0.28,
         -timeAcc * 0.35,
         96,
-        `rgba(${palette.outerRgb}, ${(curState === "listening" ? 0.58 : 0.24) * globalAlpha})`,
-        0.9,
+        `rgba(${palette.outerRgb}, ${(curState === "listening" ? 0.62 : 0.28) * globalAlpha})`,
+        0.85,
         true,
       );
 
@@ -358,7 +358,7 @@ export function UltronJarvisSphere({
       }
 
       // 4. Synaptic Filaments Connecting Neural Nodes
-      ctx.lineWidth = curState === "thinking" ? 0.95 : 0.72;
+      ctx.lineWidth = curState === "thinking" ? 0.68 : 0.50;
       for (let p = 0; p < pairs.length; p++) {
         const [ia, ib] = pairs[p];
         const a = projected[ia];
