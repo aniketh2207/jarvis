@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import logging
+import random
 import re
 import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 # Allow direct execution via `python backend/main.py` as well as `python -m backend.main`
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -369,7 +373,36 @@ DISMISSAL_PHRASES = frozenset({
     "see you",
     "dismiss",
     "dismissed",
+    "youre dismissed",
+    "you are dismissed",
     "stand down",
+    "stand by",
+    "standby",
+    "at ease",
+    "as you were",
+    "all right",
+    "alright",
+    "got it",
+    "fair enough",
+    "very good",
+    "carry on",
+    "take 5",
+    "take five",
+    "take a break",
+    "take a breather",
+    "take a rest",
+    "you can rest",
+    "go idle",
+    "back to sleep",
+    "power down",
+    "thats enough",
+    "that is enough",
+    "leave it",
+    "drop it",
+    "see you later",
+    "catch you later",
+    "talk later",
+    "talk to you later",
 })
 
 _DISMISSAL_EDGE_TOKENS = frozenset({
@@ -430,21 +463,56 @@ def is_dismissal_or_noise(transcript: str) -> tuple[bool, str]:
     if len(words) == 1 and words[0] in NOISE_SINGLE_WORDS:
         return (True, "noise")
 
-    # Strip optional polite framing like "okay ... jarvis" / "... for now"
+    # Strip optional polite framing like "okay ... jarvis" / "all right ..." / "... for now"
     trimmed = list(words)
-    while trimmed and trimmed[0] in {"ok", "okay", "alright", "well", "hey", "jarvis"}:
-        trimmed.pop(0)
-    while trimmed and trimmed[-1] in _DISMISSAL_EDGE_TOKENS:
+    leading_single = {"ok", "okay", "alright", "well", "hey", "jarvis", "cool", "great", "fine"}
+    while trimmed:
+        if trimmed[0] in leading_single:
+            trimmed.pop(0)
+        elif len(trimmed) >= 2 and trimmed[0] == "all" and trimmed[1] == "right":
+            del trimmed[:2]
+        elif len(trimmed) >= 2 and trimmed[0] == "got" and trimmed[1] == "it":
+            del trimmed[:2]
+        else:
+            break
+    while trimmed:
         if " ".join(trimmed) in DISMISSAL_PHRASES:
             break
-        trimmed.pop()
+        if trimmed[-1] in _DISMISSAL_EDGE_TOKENS:
+            trimmed.pop()
+        elif len(trimmed) >= 2 and trimmed[-2] == "all" and trimmed[-1] == "right":
+            del trimmed[-2:]
+        else:
+            break
     if trimmed and " ".join(trimmed) in DISMISSAL_PHRASES:
         return (True, "dismissal")
 
     return (False, "")
 
 
-DISMISSAL_RESPONSE = "Very good, sir. Standing by."
+DISMISSAL_RESPONSES: tuple[str, ...] = (
+    "Very good, sir. Standing by.",
+    "Always a pleasure, sir.",
+    "Right you are, sir. I'll be here.",
+    "At ease, then. Call if you need me, sir.",
+    "Noted, sir. Returning to standby.",
+    "As you wish, sir. Quietly observing.",
+    "Taking five, sir. Do try not to miss me.",
+    "Standing down, sir. Wake me when chaos resumes.",
+    "Consider it dropped, sir. Standing by.",
+    "Very well, sir. Enjoy the peace and quiet.",
+)
+DISMISSAL_RESPONSE = DISMISSAL_RESPONSES[0]
+_LAST_DISMISSAL_REPLY: str | None = None
+
+
+def pick_dismissal_response() -> str:
+    """Choose a spontaneous dismissal reply without repeating the immediately previous line."""
+    global _LAST_DISMISSAL_REPLY
+    choices = [r for r in DISMISSAL_RESPONSES if r != _LAST_DISMISSAL_REPLY] or list(DISMISSAL_RESPONSES)
+    reply = random.choice(choices)
+    _LAST_DISMISSAL_REPLY = reply
+    return reply
 
 
 def handle_dismissal(
@@ -458,6 +526,7 @@ def handle_dismissal(
     hud: HudEventBroadcaster | None = None,
 ) -> str:
     """Reply with a predefined ₹0 closing line on dismissal (skips TTS if free tier exhausted)."""
+    reply_text = pick_dismissal_response()
     interaction_id = repo.log_interaction(
         raw_transcript=transcript,
         route="local_fast_path",
@@ -466,11 +535,11 @@ def handle_dismissal(
         latency_ms=stt_ms,
     )
     remaining_free = max(0, tts.free_tier_limit - repo.get_monthly_tts_chars())
-    if remaining_free >= len(DISMISSAL_RESPONSE):
-        _emit_state(hud, "speaking", DISMISSAL_RESPONSE)
+    if remaining_free >= len(reply_text):
+        _emit_state(hud, "speaking", reply_text)
         tts_res = _speak_with_hud(
             tts,
-            DISMISSAL_RESPONSE,
+            reply_text,
             interaction_id=interaction_id,
             mic_stream=mic_stream,
             hud=hud,
@@ -486,7 +555,7 @@ def handle_dismissal(
             hud,
             status="ok",
             title="Standing By",
-            message=DISMISSAL_RESPONSE,
+            message=reply_text,
             transcript=transcript,
             route="local_fast_path",
             cost_inr=tts_res.cost_inr,
@@ -495,7 +564,7 @@ def handle_dismissal(
         _emit_state(hud, "idle", "Standing by")
         print(
             f"[WAKE: {wake_label}] -> [TRANSCRIPT: {transcript!r}] -> "
-            f"[ROUTE: local_fast_path] -> [RESPONSE: {DISMISSAL_RESPONSE!r}] -> "
+            f"[ROUTE: local_fast_path] -> [RESPONSE: {reply_text!r}] -> "
             f"[LATENCY {total_ms:.0f} ms (stt={stt_ms:.0f}ms, "
             f"tts_first_audio={tts_res.first_audio_ms:.0f}ms)] -> "
             f"[COST ₹{tts_res.cost_inr:.4f}]"
@@ -509,7 +578,7 @@ def handle_dismissal(
             hud,
             status="ok",
             title="Standing By",
-            message=DISMISSAL_RESPONSE,
+            message=reply_text,
             route="local_fast_path",
             cost_inr=0.0,
             latency_ms=stt_ms,
@@ -517,10 +586,10 @@ def handle_dismissal(
         _emit_state(hud, "idle", "Standing by")
         print(
             f"[WAKE: {wake_label}] -> [TRANSCRIPT: {transcript!r}] -> "
-            f"[ROUTE: local_fast_path] -> [RESPONSE: {DISMISSAL_RESPONSE!r}] -> "
+            f"[ROUTE: local_fast_path] -> [RESPONSE: {reply_text!r}] -> "
             "[COST ₹0.0000 (TTS skipped: free tier exhausted)]"
         )
-    return DISMISSAL_RESPONSE
+    return reply_text
 
 
 class GreetingCooldown:
@@ -645,7 +714,7 @@ def run_voice_loop(
     dev_idx = input_device if input_device is not None else sd.default.device[0]
     dev_name = sd.query_devices(dev_idx, kind="input")["name"] if dev_idx is not None else "default"
 
-    print(f"Loading Faster-Whisper ({settings.stt_model}, device={settings.stt_device}, {settings.stt_compute_type})...")
+    print(f"Loading STT ({settings.stt_model}, device={settings.stt_device}, {settings.stt_compute_type})...")
     stt = SpeechToText(
         model_name=settings.stt_model,
         device=settings.stt_device,
@@ -718,19 +787,24 @@ def run_voice_loop(
                     )
                     cooldown.mark_used()
                 else:
-                    skip_init, init_reason = is_dismissal_or_noise(transcript)
-                    if skip_init and init_reason == "dismissal":
-                        handle_dismissal(
-                            transcript=transcript,
-                            stt_ms=stt_ms,
-                            wake_label=wake_session.engine_name,
-                            repo=repo,
-                            tts=tts,
-                            mic_stream=mic_stream,
-                            hud=hud,
-                        )
-                        cooldown.mark_used()
-                        continue
+                    has_pending_confirm = (
+                        fast_path is not None
+                        and fast_path.confirmation_gate.get_active() is not None
+                    )
+                    if not has_pending_confirm:
+                        skip_init, init_reason = is_dismissal_or_noise(transcript)
+                        if skip_init and init_reason == "dismissal":
+                            handle_dismissal(
+                                transcript=transcript,
+                                stt_ms=stt_ms,
+                                wake_label=wake_session.engine_name,
+                                repo=repo,
+                                tts=tts,
+                                mic_stream=mic_stream,
+                                hud=hud,
+                            )
+                            cooldown.mark_used()
+                            continue
 
                     turns += 1
                     process_transcript(
@@ -832,19 +906,37 @@ def run_daemon(
     hud = HudEventBroadcaster()
     app = create_daemon_app(broadcaster=hud, repository=repo, settings=settings)
 
+    def _voice_worker() -> None:
+        hud.set_voice_loop_alive(True)
+        try:
+            run_voice_loop(
+                settings=settings,
+                repo=repo,
+                brain=brain,
+                tts=tts,
+                fast_path=fast_path,
+                hud=hud,
+                max_turns=max_turns,
+                input_device=input_device,
+                debug_wake=debug_wake,
+            )
+        except Exception as exc:
+            err_msg = f"Voice loop crashed: {type(exc).__name__}: {exc}"
+            logger.exception("%s", err_msg)
+            hud.set_voice_loop_alive(False, error=err_msg)
+            hud.emit_state("error", err_msg)
+            hud.emit_toast(
+                status="error",
+                title="Voice Loop Fault",
+                message=err_msg,
+                route="daemon",
+                duration_ms=10000,
+            )
+        finally:
+            hud.set_voice_loop_alive(False)
+
     worker = threading.Thread(
-        target=run_voice_loop,
-        kwargs={
-            "settings": settings,
-            "repo": repo,
-            "brain": brain,
-            "tts": tts,
-            "fast_path": fast_path,
-            "hud": hud,
-            "max_turns": max_turns,
-            "input_device": input_device,
-            "debug_wake": debug_wake,
-        },
+        target=_voice_worker,
         name="jarvis-voice-loop",
         daemon=True,
     )
@@ -929,6 +1021,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
     args = build_parser().parse_args(argv)
     settings = load_settings()
     repo = JarvisRepository(settings.db_path)
@@ -959,7 +1055,12 @@ def main(argv: list[str] | None = None) -> int:
 
     confirmation_gate = ConfirmationGate()
     fast_path = FastPathRouter(repository=repo, confirmation_gate=confirmation_gate)
-    tool_executor = ToolExecutor(repository=repo, confirmation_gate=confirmation_gate)
+    tool_executor = ToolExecutor(
+        repository=repo,
+        confirmation_gate=confirmation_gate,
+        daily_cap=settings.vertex_daily_cap,
+        chirp_free_tier_limit=settings.chirp_free_tier_chars_per_month,
+    )
     breaker = DailyCircuitBreaker(repo, daily_cap=settings.vertex_daily_cap)
     brain = VertexBrainClient(
         repository=repo,
