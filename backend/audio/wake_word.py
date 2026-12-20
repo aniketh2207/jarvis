@@ -236,7 +236,12 @@ class WakeWordSession:
         Returns 1D float32 audio in [-1.0, 1.0] (or empty array if no speech detected).
         """
         if play_chime:
-            play_wake_chime(blocking=False)
+            self.stream.mute_input()
+            try:
+                play_wake_chime(blocking=True)
+                time.sleep(0.02)
+            finally:
+                self.stream.unmute_input()
 
         start_timeout = (
             self.speech_start_timeout_s

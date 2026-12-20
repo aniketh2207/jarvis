@@ -8,19 +8,32 @@ from typing import Any, Iterator
 from backend.system_tools.contracts import make_result
 
 
+RPC_E_CHANGED_MODE = -2147417850  # 0x80010106
+
+
 @contextmanager
 def _com_scope() -> Iterator[None]:
-    """Initialize COM on the calling thread and uninitialize cleanly if needed."""
+    """Initialize COM on the calling thread and uninitialize cleanly if owned by this scope."""
     import comtypes
 
-    comtypes.CoInitialize()
+    initialized = False
+    try:
+        comtypes.CoInitialize()
+        initialized = True
+    except (OSError, comtypes.COMError) as exc:
+        code = getattr(exc, "winerror", None)
+        if code is None:
+            code = getattr(exc, "hresult", None)
+        if code != RPC_E_CHANGED_MODE and RPC_E_CHANGED_MODE not in getattr(exc, "args", ()):
+            raise
     try:
         yield
     finally:
-        try:
-            comtypes.CoUninitialize()
-        except Exception:
-            pass
+        if initialized:
+            try:
+                comtypes.CoUninitialize()
+            except Exception:
+                pass
 
 
 def _get_endpoint_volume() -> Any:

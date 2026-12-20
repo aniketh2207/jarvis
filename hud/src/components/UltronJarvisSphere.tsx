@@ -232,7 +232,7 @@ export function UltronJarvisSphere({
   state,
   connected,
   audioLevel,
-  logicalSize = 460,
+  logicalSize = 240,
   onEngageVoice,
   onStartDrag,
   onResizeDelta,
@@ -295,6 +295,8 @@ export function UltronJarvisSphere({
     let raf = 0;
     let timeAcc = 0;
     let lastTs = performance.now();
+    let lastRenderTs = 0;
+    const IDLE_FRAME_INTERVAL_MS = 55; // ~18 FPS while idle to reduce GPU/CPU drain
 
     const drawSmoothArc3D = (
       radius: number,
@@ -331,10 +333,21 @@ export function UltronJarvisSphere({
     };
 
     const render = (now: number) => {
-      const dt = Math.min(0.05, (now - lastTs) / 1000);
+      const curState = stateRef.current;
+      // Throttle idle standby rendering to ~18 FPS; run full 60 FPS during active states.
+      if (
+        curState === "idle" &&
+        lastRenderTs > 0 &&
+        now - lastRenderTs < IDLE_FRAME_INTERVAL_MS
+      ) {
+        raf = window.requestAnimationFrame(render);
+        return;
+      }
+      lastRenderTs = now;
+
+      const dt = Math.min(0.1, (now - lastTs) / 1000);
       lastTs = now;
 
-      const curState = stateRef.current;
       const isOnline = connectedRef.current;
       const palette = PALETTES[curState];
       const stateSprites = sprites[curState];

@@ -258,13 +258,22 @@ class FastPathRouter:
             return ("media_focus", control_media_focus("lock_screen", _python_confirmed=False))
 
         # 4. Workspaces
-        if m := re.fullmatch(r"(?:open|launch)\s+(?:the\s+)?workspace\s+(.+)", text):
+        if m := re.fullmatch(
+            r"(?:open|launch)\s+(?:the\s+)?workspace\s+(.+?)(?:\s+in\s+(?:the\s+)?background)?",
+            text,
+        ):
             return ("workspace", open_workspace(m.group(1), self.repository))
-        if m := re.fullmatch(r"(?:open|launch)\s+(?:the\s+)?(.+?)\s+workspace", text):
+        if m := re.fullmatch(
+            r"(?:open|launch)\s+(?:the\s+)?(.+?)\s+workspace(?:\s+in\s+(?:the\s+)?background)?",
+            text,
+        ):
             return ("workspace", open_workspace(m.group(1), self.repository))
 
         # 5. Allowlisted Apps (strict allowlist check so non-apps route to Vertex AI)
-        if m := re.fullmatch(r"(?:open|launch|start)\s+(?:the\s+)?(.+)", text):
+        if m := re.fullmatch(
+            r"(?:open|launch|start)\s+(?:the\s+)?(.+?)(?:\s+in\s+(?:the\s+)?background)?",
+            text,
+        ):
             app_candidate = m.group(1)
             if resolve_app_spec(app_candidate) is not None:
                 return ("apps", manage_app("open", app_candidate))

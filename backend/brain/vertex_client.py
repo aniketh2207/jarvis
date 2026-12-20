@@ -14,12 +14,21 @@ from google.genai import types
 from google.genai.errors import ClientError
 
 from backend.brain.circuit_breaker import DailyCircuitBreaker
+from backend.config import DEFAULT_USD_TO_INR, DEFAULT_VERTEX_MODEL
 from backend.db.repository import JarvisRepository
 
 if TYPE_CHECKING:
     from backend.brain.tool_registry import ToolExecutor
 
 logger = logging.getLogger(__name__)
+
+_TOOL_STATUS_SEVERITY: dict[str, int] = {
+    "ok": 0,
+    "needs_confirmation": 1,
+    "unsupported": 2,
+    "error": 3,
+}
+MAX_TOOL_ROUNDS = 4
 
 JARVIS_BASE_INSTRUCTION = (
     "You are J.A.R.V.I.S., Tony Stark's dry-witted British butler AI. "
@@ -52,20 +61,24 @@ def build_system_instruction(
     now: datetime | None = None,
     *,
     include_salutation: bool = True,
+    workspace_aliases: list[str] | None = None,
 ) -> str:
-    """Build the Jarvis system instruction, injecting local time and gating salutation."""
+    """Build the Jarvis system instruction, injecting local time, aliases, and salutation."""
     current = now or datetime.now()
     local_time_str = current.strftime("%A, %B %d, %Y at %I:%M %p")
+    alias_clause = ""
+    if workspace_aliases:
+        alias_clause = f" Registered workspace aliases: {', '.join(workspace_aliases)}."
     if include_salutation:
         greeting = local_salutation(current)
         return (
             f"{JARVIS_BASE_INSTRUCTION} "
-            f"Current local date and time: {local_time_str}. "
+            f"Current local date and time: {local_time_str}.{alias_clause} "
             f"Begin your response with '{greeting}' (save 'sir' for the very end), and end with 'sir'."
         )
     return (
         f"{JARVIS_BASE_INSTRUCTION} "
-        f"Current local date and time: {local_time_str}. "
+        f"Current local date and time: {local_time_str}.{alias_clause} "
         "Do NOT begin with a time-of-day salutation like 'Good morning', 'Good afternoon', "
         "or 'Good evening'—answer directly, and still end with 'sir'."
     )
@@ -99,11 +112,11 @@ class VertexBrainClient:
         circuit_breaker: DailyCircuitBreaker,
         project_id: str | None = None,
         location: str = "global",
-        model: str = "gemini-3.5-flash-lite",
-        fx_rate_inr: float = 86.50,
+        model: str = DEFAULT_VERTEX_MODEL,
+        fx_rate_inr: float = DEFAULT_USD_TO_INR,
         input_usd_per_1m: float = 0.30,
         output_usd_per_1m: float = 2.50,
-        cached_usd_per_1m: float = 0.075,
+        cached_usd_per_1m: float = 0.03,
         tool_executor: ToolExecutor | None = None,
         client: Any | None = None,
     ) -> None:
@@ -161,8 +174,16 @@ class VertexBrainClient:
         self,
         contents: Any,
         system_prompt: str,
+        *,
+        include_tools: bool = True,
+        tools: list[Any] | None = None,
     ) -> Any:
-        tools = [self.tool_executor.gemini_tool] if self.tool_executor is not None else None
+        active_tools: list[Any] | None = None
+        if include_tools:
+            if tools is not None:
+                active_tools = tools
+            elif self.tool_executor is not None:
+                active_tools = [self.tool_executor.gemini_tool]
 
         def _build_config(level: types.ThinkingLevel, max_tokens: int) -> types.GenerateContentConfig:
             kwargs: dict[str, Any] = {
@@ -171,8 +192,8 @@ class VertexBrainClient:
                 "temperature": 0.3,
                 "max_output_tokens": max_tokens,
             }
-            if tools is not None:
-                kwargs["tools"] = tools
+            if active_tools is not None:
+                kwargs["tools"] = active_tools
             return types.GenerateContentConfig(**kwargs)
 
         if self._use_low_fallback:
@@ -213,7 +234,20 @@ class VertexBrainClient:
         if not cleaned:
             raise ValueError("Cannot query Vertex AI with an empty transcript")
 
-        system_prompt = build_system_instruction(include_salutation=include_salutation)
+        workspace_aliases: list[str] | None = None
+        active_tools: list[Any] | None = None
+        if self.tool_executor is not None:
+            if hasattr(self.tool_executor, "get_workspace_aliases"):
+                workspace_aliases = self.tool_executor.get_workspace_aliases()
+            if hasattr(self.tool_executor, "build_gemini_tool"):
+                active_tools = [self.tool_executor.build_gemini_tool()]
+            else:
+                active_tools = [self.tool_executor.gemini_tool]
+
+        system_prompt = build_system_instruction(
+            include_salutation=include_salutation,
+            workspace_aliases=workspace_aliases,
+        )
         contents: Any = cleaned
 
         total_in = 0
@@ -223,17 +257,14 @@ class VertexBrainClient:
         total_cost_usd = 0.0
         total_cost_inr = 0.0
         tools_called: list[str] = []
-        last_tool_status = "ok"
-        last_tool_error: str | None = None
+        worst_status = "ok"
+        error_messages: list[str] = []
+        tool_messages: list[str] = []
+        pending_final_synthesis = False
 
-        t0 = time.perf_counter()
-        response: Any = None
-
-        for _round in range(4):
-            self.circuit_breaker.check_allowed()
-            response = self._call_model(contents, system_prompt)
-
-            usage = getattr(response, "usage_metadata", None)
+        def _record_usage(resp: Any) -> None:
+            nonlocal total_in, total_out, total_thought, total_cached, total_cost_usd, total_cost_inr
+            usage = getattr(resp, "usage_metadata", None)
             in_tok = int(getattr(usage, "prompt_token_count", 0) or 0)
             out_tok = int(getattr(usage, "candidates_token_count", 0) or 0)
             thought_tok = int(getattr(usage, "thoughts_token_count", 0) or 0)
@@ -265,8 +296,22 @@ class VertexBrainClient:
             total_cost_usd += step_usd
             total_cost_inr += step_inr
 
+        t0 = time.perf_counter()
+        response: Any = None
+
+        for round_idx in range(MAX_TOOL_ROUNDS):
+            self.circuit_breaker.check_allowed()
+            response = self._call_model(
+                contents,
+                system_prompt,
+                include_tools=active_tools is not None,
+                tools=active_tools,
+            )
+            _record_usage(response)
+
             function_calls = getattr(response, "function_calls", None) or []
             if not function_calls or self.tool_executor is None:
+                pending_final_synthesis = False
                 break
 
             if isinstance(contents, str):
@@ -288,21 +333,36 @@ class VertexBrainClient:
                 fc_args = dict(getattr(fc, "args", None) or {})
                 tool_res = self.tool_executor.execute(fc_name, fc_args)
                 tools_called.append(fc_name)
+
                 status = str(tool_res.get("status", "ok"))
-                last_tool_status = status
-                if status in ("error", "unsupported"):
-                    last_tool_error = str(tool_res.get("message", ""))
+                msg = str(tool_res.get("message", "")).strip()
+                if msg:
+                    tool_messages.append(msg)
+                if _TOOL_STATUS_SEVERITY.get(status, 3) >= _TOOL_STATUS_SEVERITY.get(worst_status, 0):
+                    worst_status = status
+                if status != "ok" and msg:
+                    error_messages.append(msg)
+
                 tool_response_parts.append(
                     types.Part.from_function_response(name=fc_name, response=tool_res)
                 )
 
             contents.append(types.Content(role="user", parts=tool_response_parts))
+            pending_final_synthesis = round_idx == (MAX_TOOL_ROUNDS - 1)
 
+        if pending_final_synthesis:
+            # Final tool-free pass so a 4-round tool chain always produces a spoken reply.
+            self.circuit_breaker.check_allowed()
+            response = self._call_model(contents, system_prompt, include_tools=False)
+            _record_usage(response)
+
+        aggregated_error = "; ".join(error_messages) if error_messages else None
         latency_ms = (time.perf_counter() - t0) * 1000.0
         reply_text = (getattr(response, "text", None) or "").strip()
         if not reply_text:
             reply_text = (
-                last_tool_error
+                aggregated_error
+                or ("; ".join(tool_messages) if tool_messages else "")
                 or "I received your request, sir, though no text response was returned."
             )
 
@@ -317,6 +377,6 @@ class VertexBrainClient:
             cost_inr=round(total_cost_inr, 6),
             latency_ms=latency_ms,
             tool_names=tuple(tools_called),
-            final_status=last_tool_status,
-            error_message=last_tool_error,
+            final_status=worst_status,
+            error_message=aggregated_error,
         )

@@ -50,20 +50,55 @@ class _PROCESS_INFORMATION(ctypes.Structure):
     ]
 
 
+def _load_win32_launch_apis() -> tuple[Any, Any]:
+    """Load user32/kernel32 with use_last_error=True and explicit 64-bit-safe argtypes/restype."""
+    wintypes = ctypes.wintypes
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    user32.GetForegroundWindow.argtypes = []
+    user32.GetForegroundWindow.restype = wintypes.HWND
+
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+
+    kernel32.CreateProcessW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.LPWSTR,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.BOOL,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.LPCWSTR,
+        ctypes.POINTER(_STARTUPINFOW),
+        ctypes.POINTER(_PROCESS_INFORMATION),
+    ]
+    kernel32.CreateProcessW.restype = wintypes.BOOL
+
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    return user32, kernel32
+
+
 def launch_win32_no_focus(
     executable: str,
     arguments: str = "",
     *,
     minimized: bool = True,
-    restore_foreground_ms: int = 250,
+    restore_foreground_ms: int = 500,
+    is_console: bool = False,
 ) -> int:
     """Launch an executable via Win32 CreateProcessW using SW_SHOWMINNOACTIVE / SW_SHOWNOACTIVATE.
 
     Also preserves the caller's foreground window so keyboard focus is never stolen from
     active editors (e.g., Cursor/VS Code).
     """
-    user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
+    user32, kernel32 = _load_win32_launch_apis()
     prev_hwnd = user32.GetForegroundWindow()
 
     si = _STARTUPINFOW()
@@ -74,6 +109,7 @@ def launch_win32_no_focus(
 
     cmd_line = f'"{executable}" {arguments}'.strip() if arguments else f'"{executable}"'
     buf = ctypes.create_unicode_buffer(cmd_line)
+    creation_flags = CREATE_NEW_CONSOLE if is_console else 0
 
     created = kernel32.CreateProcessW(
         executable,
@@ -81,7 +117,7 @@ def launch_win32_no_focus(
         None,
         None,
         False,
-        CREATE_NEW_CONSOLE,
+        creation_flags,
         None,
         None,
         ctypes.byref(si),
@@ -95,7 +131,7 @@ def launch_win32_no_focus(
     kernel32.CloseHandle(pi.hThread)
     kernel32.CloseHandle(pi.hProcess)
 
-    # Guard against Windows Explorer/Chromium forcing foreground focus after launch
+    # Guard against Windows Explorer/Chromium/Electron forcing foreground focus after launch
     if prev_hwnd and restore_foreground_ms > 0:
         deadline = time.monotonic() + (restore_foreground_ms / 1000.0)
         while time.monotonic() < deadline:

@@ -165,43 +165,118 @@ def _resolve_executable(spec: AppSpec) -> str | None:
     return None
 
 
-def _send_wm_close_to_pids(target_pids: set[int]) -> int:
-    """Enumerate top-level windows belonging to `target_pids` and send WM_CLOSE gracefully."""
+def _load_win32_user32_close_api() -> tuple[Any, Any]:
+    """Load user32 with explicit 64-bit-safe argtypes/restype for window enumeration and WM_CLOSE."""
+    wintypes = ctypes.wintypes
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+    enum_proc_type = ctypes.WINFUNCTYPE(
+        wintypes.BOOL,
+        wintypes.HWND,
+        wintypes.LPARAM,
+    )
+
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
+
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+
+    user32.SendMessageTimeoutW.argtypes = [
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+
+    user32.EnumWindows.argtypes = [enum_proc_type, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+
+    return user32, enum_proc_type
+
+
+def _get_window_class(user32: Any, hwnd: int) -> str:
+    buf = ctypes.create_unicode_buffer(256)
+    length = user32.GetClassNameW(hwnd, buf, len(buf))
+    return buf.value if length > 0 else ""
+
+
+def _get_window_title(user32: Any, hwnd: int) -> str:
+    buf = ctypes.create_unicode_buffer(256)
+    length = user32.GetWindowTextW(hwnd, buf, len(buf))
+    return buf.value if length > 0 else ""
+
+
+def _send_wm_close_to_pids(
+    target_pids: set[int],
+    *,
+    class_names: frozenset[str] | None = None,
+    exact_titles: frozenset[str] | None = None,
+) -> int:
+    """Enumerate top-level windows belonging to `target_pids` and send WM_CLOSE gracefully.
+
+    When `class_names` is provided, only windows whose Win32 class name matches are signaled
+    (used to restrict explorer.exe closes strictly to `CabinetWClass` folder windows).
+    When `exact_titles` is provided, only windows matching one of those titles are signaled
+    (used for UWP apps hosted inside `ApplicationFrameHost.exe`, such as Windows 11 Calculator).
+    """
     if not target_pids:
         return 0
 
-    user32 = ctypes.windll.user32
+    user32, enum_proc_type = _load_win32_user32_close_api()
     closed_windows = 0
 
-    enum_proc_type = ctypes.WINFUNCTYPE(
-        ctypes.wintypes.BOOL,
-        ctypes.wintypes.HWND,
-        ctypes.wintypes.LPARAM,
-    )
-
-    def _callback(hwnd: int, lparam: int) -> bool:
+    def _callback(hwnd: int, _lparam: int) -> bool:
         nonlocal closed_windows
         if not user32.IsWindowVisible(hwnd):
             return True
         pid = ctypes.wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if int(pid.value) in target_pids:
-            result = ctypes.wintypes.DWORD()
-            sent = user32.SendMessageTimeoutW(
-                hwnd,
-                WM_CLOSE,
-                0,
-                0,
-                SMTO_ABORTIFHUNG,
-                2000,
-                ctypes.byref(result),
-            )
-            if sent:
-                closed_windows += 1
+        if int(pid.value) not in target_pids:
+            return True
+        if class_names is not None and _get_window_class(user32, hwnd) not in class_names:
+            return True
+        if exact_titles is not None and _get_window_title(user32, hwnd) not in exact_titles:
+            return True
+
+        result = ctypes.c_size_t()
+        sent = user32.SendMessageTimeoutW(
+            hwnd,
+            WM_CLOSE,
+            0,
+            0,
+            SMTO_ABORTIFHUNG,
+            2000,
+            ctypes.byref(result),
+        )
+        if sent:
+            closed_windows += 1
         return True
 
     user32.EnumWindows(enum_proc_type(_callback), 0)
     return closed_windows
+
+
+def _find_pids_by_name(process_names: set[str]) -> set[int]:
+    matching_pids: set[int] = set()
+    for proc in psutil.process_iter(["pid", "name"]):
+        try:
+            pname = (proc.info.get("name") or "").lower()
+            if pname in process_names:
+                matching_pids.add(int(proc.info["pid"]))
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return matching_pids
 
 
 def manage_app(
@@ -267,14 +342,7 @@ def manage_app(
         )
 
     target_names = {name.lower() for name in spec.process_names}
-    matching_pids: set[int] = set()
-    for proc in psutil.process_iter(["pid", "name"]):
-        try:
-            pname = (proc.info.get("name") or "").lower()
-            if pname in target_names:
-                matching_pids.add(int(proc.info["pid"]))
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
+    matching_pids = _find_pids_by_name(target_names)
 
     if not matching_pids:
         return make_result(
@@ -285,8 +353,29 @@ def manage_app(
         )
 
     try:
-        closed_count = _send_wm_close_to_pids(matching_pids)
+        # Restrict explorer.exe close strictly to File Explorer folder windows (CabinetWClass)
+        # so the Windows shell, desktop, and taskbar are never sent WM_CLOSE.
+        class_filter = frozenset({"CabinetWClass"}) if spec.canonical == "explorer" else None
+        closed_count = _send_wm_close_to_pids(matching_pids, class_names=class_filter)
+
+        # Windows 11 UWP Calculator top-level windows are hosted by ApplicationFrameHost.exe.
+        if closed_count == 0 and spec.canonical == "calculator":
+            host_pids = _find_pids_by_name({"applicationframehost.exe"})
+            if host_pids:
+                closed_count = _send_wm_close_to_pids(
+                    host_pids,
+                    class_names=frozenset({"ApplicationFrameWindow"}),
+                    exact_titles=frozenset({"Calculator"}),
+                )
+
         if closed_count == 0:
+            if spec.canonical == "explorer":
+                return make_result(
+                    "error",
+                    "app_close",
+                    "No open File Explorer folder windows were found to close, sir.",
+                    {"app": spec.canonical, "pids": sorted(matching_pids)},
+                )
             return make_result(
                 "error",
                 "app_close",

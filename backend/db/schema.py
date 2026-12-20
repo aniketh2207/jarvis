@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS cost_ledger (
     tts_chars INTEGER NOT NULL DEFAULT 0,
     cost_usd REAL NOT NULL DEFAULT 0.0,
     cost_inr REAL NOT NULL DEFAULT 0.0,
-    fx_rate_inr REAL NOT NULL DEFAULT 86.50
+    fx_rate_inr REAL NOT NULL DEFAULT 92.39
 );
 
 CREATE INDEX IF NOT EXISTS idx_interactions_timestamp

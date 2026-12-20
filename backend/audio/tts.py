@@ -13,12 +13,22 @@ import sounddevice as sd
 from google.cloud import texttospeech
 
 from backend.audio.stream import SingleAudioStream
-from backend.config import CHIRP_FREE_TIER_CHARS_PER_MONTH
+from backend.config import CHIRP_FREE_TIER_CHARS_PER_MONTH, DEFAULT_USD_TO_INR
 from backend.db.repository import JarvisRepository
 
 logger = logging.getLogger(__name__)
 
 CHIRP_SAMPLE_RATE_HZ = 24000
+
+
+class _StreamInterruptedError(RuntimeError):
+    """Raised when streaming_synthesize fails, carrying whether audio had already started."""
+
+    def __init__(self, original: Exception, *, emitted_audio: bool, first_audio_ms: float | None) -> None:
+        super().__init__(str(original))
+        self.original = original
+        self.emitted_audio = emitted_audio
+        self.first_audio_ms = first_audio_ms
 
 
 @dataclass(frozen=True)
@@ -43,7 +53,7 @@ class ChirpTTS:
         *,
         repository: JarvisRepository,
         voice_name: str = "en-GB-Chirp3-HD-Charon",
-        fx_rate_inr: float = 86.50,
+        fx_rate_inr: float = DEFAULT_USD_TO_INR,
         free_tier_limit: int = CHIRP_FREE_TIER_CHARS_PER_MONTH,
     ) -> None:
         credentials, _ = google.auth.default(
@@ -85,25 +95,33 @@ class ChirpTTS:
         t0: float,
         on_level: Callable[[float], None] | None = None,
     ) -> float:
-        responses = self._client.streaming_synthesize(requests=self._stream_requests(text))
         first_audio_ms: float | None = None
-        with sd.RawOutputStream(
-            samplerate=CHIRP_SAMPLE_RATE_HZ,
-            channels=1,
-            dtype="int16",
-        ) as out_stream:
-            for response in responses:
-                if response.audio_content:
-                    if first_audio_ms is None:
-                        first_audio_ms = (time.perf_counter() - t0) * 1000.0
-                    if on_level is not None:
-                        samples = np.frombuffer(response.audio_content, dtype=np.int16)
-                        if samples.size > 0:
-                            rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
-                            on_level(min(1.0, rms / 5000.0))
-                    out_stream.write(response.audio_content)
-        if on_level is not None:
-            on_level(0.0)
+        try:
+            responses = self._client.streaming_synthesize(requests=self._stream_requests(text))
+            with sd.RawOutputStream(
+                samplerate=CHIRP_SAMPLE_RATE_HZ,
+                channels=1,
+                dtype="int16",
+            ) as out_stream:
+                for response in responses:
+                    if response.audio_content:
+                        if first_audio_ms is None:
+                            first_audio_ms = (time.perf_counter() - t0) * 1000.0
+                        if on_level is not None:
+                            samples = np.frombuffer(response.audio_content, dtype=np.int16)
+                            if samples.size > 0:
+                                rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
+                                on_level(min(1.0, rms / 5000.0))
+                        out_stream.write(response.audio_content)
+        except Exception as exc:
+            raise _StreamInterruptedError(
+                exc,
+                emitted_audio=first_audio_ms is not None,
+                first_audio_ms=first_audio_ms,
+            ) from exc
+        finally:
+            if on_level is not None:
+                on_level(0.0)
         return first_audio_ms if first_audio_ms is not None else (time.perf_counter() - t0) * 1000.0
 
     def _play_unary_fallback(
@@ -171,12 +189,16 @@ class ChirpTTS:
 
         chars_used = len(cleaned)
         chars_before = self.repository.get_monthly_tts_chars()
-        cost_usd, cost_inr = self.repository.calculate_tts_cost(
+        stream_usd, stream_inr = self.repository.calculate_tts_cost(
             tts_chars=chars_used,
             monthly_chars_used_before=chars_before,
             fx_rate_inr=self.fx_rate_inr,
             free_tier_limit=self.free_tier_limit,
         )
+
+        total_chars_logged = 0
+        total_cost_usd = 0.0
+        total_cost_inr = 0.0
 
         if mic_stream is not None:
             mic_stream.mute_input()
@@ -185,12 +207,104 @@ class ChirpTTS:
         try:
             try:
                 first_audio_ms = self._play_streaming(cleaned, t0, on_level=on_level)
+                self.repository.log_cost(
+                    service="cloud_tts",
+                    model_or_voice=self.voice_name,
+                    interaction_id=interaction_id,
+                    tts_chars=chars_used,
+                    cost_usd=stream_usd,
+                    cost_inr=stream_inr,
+                    fx_rate_inr=self.fx_rate_inr,
+                )
+                total_chars_logged += chars_used
+                total_cost_usd += stream_usd
+                total_cost_inr += stream_inr
+            except _StreamInterruptedError as stream_exc:
+                # Always log the streaming attempt before deciding on fallback so cost_ledger
+                # never under-reports potentially billed attempts.
+                self.repository.log_cost(
+                    service="cloud_tts",
+                    model_or_voice=self.voice_name,
+                    interaction_id=interaction_id,
+                    tts_chars=chars_used,
+                    cost_usd=stream_usd,
+                    cost_inr=stream_inr,
+                    fx_rate_inr=self.fx_rate_inr,
+                )
+                total_chars_logged += chars_used
+                total_cost_usd += stream_usd
+                total_cost_inr += stream_inr
+
+                if stream_exc.emitted_audio:
+                    logger.warning(
+                        "Chirp 3 streaming_synthesize failed after audio started (%s); "
+                        "skipping unary fallback to avoid double playback",
+                        stream_exc.original,
+                    )
+                    first_audio_ms = stream_exc.first_audio_ms or (time.perf_counter() - t0) * 1000.0
+                else:
+                    logger.warning(
+                        "Chirp 3 streaming_synthesize failed before first audio byte (%s); "
+                        "falling back to synthesize_speech",
+                        stream_exc.original,
+                    )
+                    first_audio_ms = self._play_unary_fallback(cleaned, t0, on_level=on_level)
+                    fb_usd, fb_inr = self.repository.calculate_tts_cost(
+                        tts_chars=chars_used,
+                        monthly_chars_used_before=chars_before + total_chars_logged,
+                        fx_rate_inr=self.fx_rate_inr,
+                        free_tier_limit=self.free_tier_limit,
+                    )
+                    self.repository.log_cost(
+                        service="cloud_tts",
+                        model_or_voice=self.voice_name,
+                        interaction_id=interaction_id,
+                        tts_chars=chars_used,
+                        cost_usd=fb_usd,
+                        cost_inr=fb_inr,
+                        fx_rate_inr=self.fx_rate_inr,
+                    )
+                    total_chars_logged += chars_used
+                    total_cost_usd += fb_usd
+                    total_cost_inr += fb_inr
             except Exception as stream_exc:
                 logger.warning(
-                    "Chirp 3 streaming_synthesize failed (%s); falling back to synthesize_speech",
+                    "Chirp 3 streaming_synthesize failed before first audio byte (%s); "
+                    "falling back to synthesize_speech",
                     stream_exc,
                 )
+                self.repository.log_cost(
+                    service="cloud_tts",
+                    model_or_voice=self.voice_name,
+                    interaction_id=interaction_id,
+                    tts_chars=chars_used,
+                    cost_usd=stream_usd,
+                    cost_inr=stream_inr,
+                    fx_rate_inr=self.fx_rate_inr,
+                )
+                total_chars_logged += chars_used
+                total_cost_usd += stream_usd
+                total_cost_inr += stream_inr
+
                 first_audio_ms = self._play_unary_fallback(cleaned, t0, on_level=on_level)
+                fb_usd, fb_inr = self.repository.calculate_tts_cost(
+                    tts_chars=chars_used,
+                    monthly_chars_used_before=chars_before + total_chars_logged,
+                    fx_rate_inr=self.fx_rate_inr,
+                    free_tier_limit=self.free_tier_limit,
+                )
+                self.repository.log_cost(
+                    service="cloud_tts",
+                    model_or_voice=self.voice_name,
+                    interaction_id=interaction_id,
+                    tts_chars=chars_used,
+                    cost_usd=fb_usd,
+                    cost_inr=fb_inr,
+                    fx_rate_inr=self.fx_rate_inr,
+                )
+                total_chars_logged += chars_used
+                total_cost_usd += fb_usd
+                total_cost_inr += fb_inr
         finally:
             if mic_stream is not None:
                 # Allow Bluetooth/speaker room tail to decay before re-enabling mic capture
@@ -198,26 +312,15 @@ class ChirpTTS:
                 mic_stream.unmute_input()
 
         latency_ms = (time.perf_counter() - t0) * 1000.0
-
-        self.repository.log_cost(
-            service="cloud_tts",
-            model_or_voice=self.voice_name,
-            interaction_id=interaction_id,
-            tts_chars=chars_used,
-            cost_usd=cost_usd,
-            cost_inr=cost_inr,
-            fx_rate_inr=self.fx_rate_inr,
-        )
-
-        monthly_chars_used = chars_before + chars_used
+        monthly_chars_used = chars_before + total_chars_logged
         free_tier_remaining = max(0, self.free_tier_limit - monthly_chars_used)
         return TTSResult(
             voice_name=self.voice_name,
-            chars_used=chars_used,
+            chars_used=total_chars_logged,
             monthly_chars_used=monthly_chars_used,
             free_tier_remaining=free_tier_remaining,
-            cost_usd=cost_usd,
-            cost_inr=cost_inr,
+            cost_usd=round(total_cost_usd, 8),
+            cost_inr=round(total_cost_inr, 6),
             first_audio_ms=first_audio_ms,
             latency_ms=latency_ms,
         )

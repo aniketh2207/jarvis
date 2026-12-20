@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import queue
 import threading
-from collections import deque
-from typing import Deque
 
 import numpy as np
 import sounddevice as sd
@@ -33,8 +31,10 @@ class SingleAudioStream:
         self.frame_samples = frame_samples
         self.device = device
 
-        pre_roll_capacity = max(frame_samples, int(sample_rate * pre_roll_seconds))
-        self._ring: Deque[int] = deque(maxlen=pre_roll_capacity)
+        self._ring_capacity = max(frame_samples, int(sample_rate * pre_roll_seconds))
+        self._ring = np.zeros(self._ring_capacity, dtype=np.int16)
+        self._ring_pos = 0
+        self._ring_filled = 0
         self._ring_lock = threading.Lock()
         self._frame_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=300)
         self._stream: sd.InputStream | None = None
@@ -55,8 +55,24 @@ class SingleAudioStream:
             return
 
         pcm = np.asarray(indata[:, 0], dtype=np.int16).copy()
-        with self._ring_lock:
-            self._ring.extend(pcm.tolist())
+        n = int(pcm.shape[0])
+        if n > 0:
+            with self._ring_lock:
+                cap = self._ring_capacity
+                if n >= cap:
+                    self._ring[:] = pcm[-cap:]
+                    self._ring_pos = 0
+                    self._ring_filled = cap
+                else:
+                    end = self._ring_pos + n
+                    if end <= cap:
+                        self._ring[self._ring_pos : end] = pcm
+                    else:
+                        first = cap - self._ring_pos
+                        self._ring[self._ring_pos : cap] = pcm[:first]
+                        self._ring[0 : n - first] = pcm[first:]
+                    self._ring_pos = end % cap
+                    self._ring_filled = min(cap, self._ring_filled + n)
 
         try:
             self._frame_queue.put_nowait(pcm)
@@ -117,7 +133,9 @@ class SingleAudioStream:
     def clear_buffers(self) -> None:
         """Discard any buffered raw PCM frames from RAM immediately."""
         with self._ring_lock:
-            self._ring.clear()
+            self._ring.fill(0)
+            self._ring_pos = 0
+            self._ring_filled = 0
         while True:
             try:
                 self._frame_queue.get_nowait()
@@ -134,6 +152,8 @@ class SingleAudioStream:
     def snapshot_ring(self) -> np.ndarray:
         """Return a copy of the pre-roll ring buffer as a 1D int16 numpy array."""
         with self._ring_lock:
-            if not self._ring:
+            if self._ring_filled == 0:
                 return np.empty(0, dtype=np.int16)
-            return np.asarray(self._ring, dtype=np.int16)
+            if self._ring_filled < self._ring_capacity:
+                return self._ring[: self._ring_filled].copy()
+            return np.concatenate((self._ring[self._ring_pos :], self._ring[: self._ring_pos]))

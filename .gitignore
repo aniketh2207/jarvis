@@ -33,3 +33,4 @@ Thumbs.db
 hud/node_modules/
 hud/dist/
 hud/src-tauri/target/
+hud/src-tauri/gen/
