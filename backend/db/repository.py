@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from backend.config import CHIRP_FREE_TIER_CHARS_PER_MONTH
+from backend.config import CHIRP_FREE_TIER_CHARS_PER_MONTH, DEFAULT_USD_TO_INR
 from backend.db.schema import get_connection, init_db
 
 
@@ -20,6 +20,30 @@ def _current_utc_year_month() -> str:
 
 def _current_utc_date() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _utc_day_bounds(utc_date: str) -> tuple[str, str]:
+    """Return half-open ISO-8601 UTC bounds [start, end) for indexed range queries."""
+    dt = datetime.strptime(utc_date, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    next_dt = dt.replace(hour=0, minute=0, second=0, microsecond=0).toordinal() + 1
+    end_dt = datetime.fromordinal(next_dt).replace(tzinfo=timezone.utc)
+    return (
+        dt.strftime("%Y-%m-%dT00:00:00.000Z"),
+        end_dt.strftime("%Y-%m-%dT00:00:00.000Z"),
+    )
+
+
+def _utc_month_bounds(year_month: str) -> tuple[str, str]:
+    """Return half-open ISO-8601 UTC bounds [start, end) for indexed month queries."""
+    year_str, month_str = year_month.split("-", 1)
+    year = int(year_str)
+    month = int(month_str)
+    start = datetime(year, month, 1, tzinfo=timezone.utc)
+    end = datetime(year + 1, 1, 1, tzinfo=timezone.utc) if month == 12 else datetime(year, month + 1, 1, tzinfo=timezone.utc)
+    return (
+        start.strftime("%Y-%m-%dT00:00:00.000Z"),
+        end.strftime("%Y-%m-%dT00:00:00.000Z"),
+    )
 
 
 class JarvisRepository:
@@ -103,6 +127,34 @@ class JarvisRepository:
         try:
             rows = conn.execute(
                 "SELECT * FROM interactions ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            conn.close()
+
+    def list_recent_errors(self, limit: int = 10) -> list[dict[str, Any]]:
+        """Return the most recent failed or unsupported interactions ordered newest-first."""
+        conn = get_connection(self.db_path)
+        try:
+            rows = conn.execute(
+                """
+                SELECT * FROM interactions
+                WHERE status IN ('error', 'unsupported')
+                ORDER BY id DESC LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            conn.close()
+
+    def list_recent_costs(self, limit: int = 10) -> list[dict[str, Any]]:
+        """Return the most recent cost_ledger entries ordered newest-first."""
+        conn = get_connection(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT * FROM cost_ledger ORDER BY id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
             return [dict(row) for row in rows]
@@ -213,7 +265,7 @@ class JarvisRepository:
         tts_chars: int = 0,
         cost_usd: float = 0.0,
         cost_inr: float = 0.0,
-        fx_rate_inr: float = 86.50,
+        fx_rate_inr: float = DEFAULT_USD_TO_INR,
         timestamp: str | None = None,
     ) -> int:
         """Insert a metered cloud call record into `cost_ledger` and return its ID."""
@@ -250,38 +302,91 @@ class JarvisRepository:
             conn.close()
 
     def get_daily_vertex_call_count(self, utc_date: str | None = None) -> int:
-        """Count Vertex AI calls logged for a given UTC date (YYYY-MM-DD)."""
+        """Count Vertex AI calls logged for a given UTC date (YYYY-MM-DD) using an indexed range."""
         target_date = utc_date or _current_utc_date()
+        start_ts, end_ts = _utc_day_bounds(target_date)
         conn = get_connection(self.db_path)
         try:
             row = conn.execute(
                 """
                 SELECT COUNT(*) AS cnt
                 FROM cost_ledger
-                WHERE service = 'vertex_ai' AND substr(timestamp, 1, 10) = ?
+                WHERE service = 'vertex_ai' AND timestamp >= ? AND timestamp < ?
                 """,
-                (target_date,),
+                (start_ts, end_ts),
             ).fetchone()
             return int(row["cnt"]) if row is not None else 0
         finally:
             conn.close()
 
     def get_monthly_tts_chars(self, year_month: str | None = None) -> int:
-        """Return total Cloud TTS characters used in a given UTC month (YYYY-MM)."""
+        """Return total Cloud TTS characters used in a given UTC month (YYYY-MM) using an indexed range."""
         target_month = year_month or _current_utc_year_month()
+        start_ts, end_ts = _utc_month_bounds(target_month)
         conn = get_connection(self.db_path)
         try:
             row = conn.execute(
                 """
                 SELECT COALESCE(SUM(tts_chars), 0) AS total_chars
                 FROM cost_ledger
-                WHERE service = 'cloud_tts' AND substr(timestamp, 1, 7) = ?
+                WHERE service = 'cloud_tts' AND timestamp >= ? AND timestamp < ?
                 """,
-                (target_month,),
+                (start_ts, end_ts),
             ).fetchone()
             return int(row["total_chars"]) if row is not None else 0
         finally:
             conn.close()
+
+    @staticmethod
+    def _build_monthly_summary_from_conn(
+        conn: Any,
+        target_month: str,
+        chirp_free_tier_limit: int,
+    ) -> dict[str, Any]:
+        start_ts, end_ts = _utc_month_bounds(target_month)
+        interactions_row = conn.execute(
+            """
+            SELECT COUNT(*) AS total_interactions
+            FROM interactions
+            WHERE timestamp >= ? AND timestamp < ?
+            """,
+            (start_ts, end_ts),
+        ).fetchone()
+
+        ledger_row = conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(CASE WHEN service = 'vertex_ai' THEN 1 ELSE 0 END), 0) AS vertex_calls,
+                COALESCE(SUM(CASE WHEN service = 'cloud_tts' THEN 1 ELSE 0 END), 0) AS tts_calls,
+                COALESCE(SUM(input_tokens), 0) AS total_input_tokens,
+                COALESCE(SUM(output_tokens), 0) AS total_output_tokens,
+                COALESCE(SUM(thought_tokens), 0) AS total_thought_tokens,
+                COALESCE(SUM(cached_tokens), 0) AS total_cached_tokens,
+                COALESCE(SUM(tts_chars), 0) AS tts_chars_used,
+                COALESCE(SUM(cost_usd), 0.0) AS total_cost_usd,
+                COALESCE(SUM(cost_inr), 0.0) AS total_cost_inr
+            FROM cost_ledger
+            WHERE timestamp >= ? AND timestamp < ?
+            """,
+            (start_ts, end_ts),
+        ).fetchone()
+
+        tts_chars_used = int(ledger_row["tts_chars_used"])
+        return {
+            "year_month": target_month,
+            "total_interactions": int(interactions_row["total_interactions"]),
+            "vertex_calls": int(ledger_row["vertex_calls"]),
+            "tts_calls": int(ledger_row["tts_calls"]),
+            "total_input_tokens": int(ledger_row["total_input_tokens"]),
+            "total_output_tokens": int(ledger_row["total_output_tokens"]),
+            "total_thought_tokens": int(ledger_row["total_thought_tokens"]),
+            "total_cached_tokens": int(ledger_row["total_cached_tokens"]),
+            "tts_chars_used": tts_chars_used,
+            "chirp_free_tier_limit": chirp_free_tier_limit,
+            "chirp_free_tier_remaining": max(0, chirp_free_tier_limit - tts_chars_used),
+            "total_cost_usd": round(float(ledger_row["total_cost_usd"]), 8),
+            "total_cost_inr": round(float(ledger_row["total_cost_inr"]), 6),
+        }
 
     def get_monthly_summary(
         self,
@@ -292,48 +397,33 @@ class JarvisRepository:
         target_month = year_month or _current_utc_year_month()
         conn = get_connection(self.db_path)
         try:
-            interactions_row = conn.execute(
-                """
-                SELECT COUNT(*) AS total_interactions
-                FROM interactions
-                WHERE substr(timestamp, 1, 7) = ?
-                """,
-                (target_month,),
-            ).fetchone()
+            return self._build_monthly_summary_from_conn(conn, target_month, chirp_free_tier_limit)
+        finally:
+            conn.close()
 
-            ledger_row = conn.execute(
+    def get_telemetry_snapshot(
+        self,
+        *,
+        chirp_free_tier_limit: int = CHIRP_FREE_TIER_CHARS_PER_MONTH,
+        year_month: str | None = None,
+        utc_date: str | None = None,
+    ) -> tuple[dict[str, Any], int]:
+        """Fetch (monthly_summary, daily_vertex_calls) using a single SQLite connection."""
+        target_month = year_month or _current_utc_year_month()
+        target_date = utc_date or _current_utc_date()
+        day_start, day_end = _utc_day_bounds(target_date)
+        conn = get_connection(self.db_path)
+        try:
+            summary = self._build_monthly_summary_from_conn(conn, target_month, chirp_free_tier_limit)
+            day_row = conn.execute(
                 """
-                SELECT
-                    COALESCE(SUM(CASE WHEN service = 'vertex_ai' THEN 1 ELSE 0 END), 0) AS vertex_calls,
-                    COALESCE(SUM(CASE WHEN service = 'cloud_tts' THEN 1 ELSE 0 END), 0) AS tts_calls,
-                    COALESCE(SUM(input_tokens), 0) AS total_input_tokens,
-                    COALESCE(SUM(output_tokens), 0) AS total_output_tokens,
-                    COALESCE(SUM(thought_tokens), 0) AS total_thought_tokens,
-                    COALESCE(SUM(cached_tokens), 0) AS total_cached_tokens,
-                    COALESCE(SUM(tts_chars), 0) AS tts_chars_used,
-                    COALESCE(SUM(cost_usd), 0.0) AS total_cost_usd,
-                    COALESCE(SUM(cost_inr), 0.0) AS total_cost_inr
+                SELECT COUNT(*) AS cnt
                 FROM cost_ledger
-                WHERE substr(timestamp, 1, 7) = ?
+                WHERE service = 'vertex_ai' AND timestamp >= ? AND timestamp < ?
                 """,
-                (target_month,),
+                (day_start, day_end),
             ).fetchone()
-
-            tts_chars_used = int(ledger_row["tts_chars_used"])
-            return {
-                "year_month": target_month,
-                "total_interactions": int(interactions_row["total_interactions"]),
-                "vertex_calls": int(ledger_row["vertex_calls"]),
-                "tts_calls": int(ledger_row["tts_calls"]),
-                "total_input_tokens": int(ledger_row["total_input_tokens"]),
-                "total_output_tokens": int(ledger_row["total_output_tokens"]),
-                "total_thought_tokens": int(ledger_row["total_thought_tokens"]),
-                "total_cached_tokens": int(ledger_row["total_cached_tokens"]),
-                "tts_chars_used": tts_chars_used,
-                "chirp_free_tier_limit": chirp_free_tier_limit,
-                "chirp_free_tier_remaining": max(0, chirp_free_tier_limit - tts_chars_used),
-                "total_cost_usd": round(float(ledger_row["total_cost_usd"]), 8),
-                "total_cost_inr": round(float(ledger_row["total_cost_inr"]), 6),
-            }
+            vertex_today = int(day_row["cnt"]) if day_row is not None else 0
+            return summary, vertex_today
         finally:
             conn.close()

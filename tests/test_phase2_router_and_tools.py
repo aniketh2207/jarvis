@@ -218,6 +218,7 @@ def test_vertex_tool_registration_and_function_calling_loop(
         "open_workspace",
         "manage_app",
         "get_performance_status",
+        "read_database",
     }
     # Ensure LLM schema has no 'confirmed' override parameter
     for fd in tool_decl.function_declarations:
@@ -267,3 +268,226 @@ def test_vertex_tool_registration_and_function_calling_loop(
     assert resp.input_tokens == 160
     assert resp.output_tokens == 30
     assert repo.get_daily_vertex_call_count() == 2
+
+
+def test_vertex_compound_status_aggregation_and_final_round_synthesis(
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from backend.brain.circuit_breaker import DailyCircuitBreaker
+    from backend.brain.vertex_client import VertexBrainClient
+
+    repo = JarvisRepository(tmp_path / "jarvis_compound.db")
+    repo.upsert_workspace(alias="jarvis", path=str(tmp_path), open_in_background=True)
+    gate = ConfirmationGate()
+    executor = ToolExecutor(repository=repo, confirmation_gate=gate)
+
+    # Return unsupported for tool 1 and ok for tool 2 on every tool round;
+    # on round 5 (include_tools=False), emit final text.
+    class _StubModels:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        def generate_content(self, model: str, contents: object, config: object) -> object:
+            has_tools = getattr(config, "tools", None) is not None
+            self.calls.append({"model": model, "has_tools": has_tools, "config": config})
+            usage = SimpleNamespace(
+                prompt_token_count=10,
+                candidates_token_count=5,
+                thoughts_token_count=0,
+                cached_content_token_count=0,
+            )
+            if has_tools:
+                return SimpleNamespace(
+                    function_calls=[
+                        SimpleNamespace(name="control_brightness", args={"operation": "set", "level": 50}),
+                        SimpleNamespace(name="control_volume", args={"operation": "set", "level": 30}),
+                    ],
+                    text="",
+                    candidates=[],
+                    usage_metadata=usage,
+                )
+            return SimpleNamespace(
+                function_calls=[],
+                text="Brightness is unsupported, volume is set, sir.",
+                candidates=[],
+                usage_metadata=usage,
+            )
+
+    class _StubExecutor:
+        def __init__(self) -> None:
+            self.gemini_tool = executor.build_gemini_tool()
+
+        def get_workspace_aliases(self) -> list[str]:
+            return executor.get_workspace_aliases()
+
+        def build_gemini_tool(self) -> object:
+            return executor.build_gemini_tool()
+
+        def execute(self, name: str, args: dict[str, object] | None = None) -> dict[str, object]:
+            if name == "control_brightness":
+                return {"status": "unsupported", "action": name, "message": "DDC/CI blocked.", "data": {}}
+            return {"status": "ok", "action": name, "message": "Volume set to 30%.", "data": {}}
+
+    fake_client = SimpleNamespace(models=_StubModels())
+    brain = VertexBrainClient(
+        repository=repo,
+        circuit_breaker=DailyCircuitBreaker(repo, daily_cap=20),
+        tool_executor=_StubExecutor(),  # type: ignore[arg-type]
+        client=fake_client,
+    )
+    resp = brain.generate_reply("set brightness to 50 and volume to 30")
+    assert len(fake_client.models.calls) == 5
+    assert fake_client.models.calls[-1]["has_tools"] is False
+    assert resp.final_status == "unsupported"
+    assert "DDC/CI blocked." in (resp.error_message or "")
+    assert resp.text == "Brightness is unsupported, volume is set, sir."
+    first_cfg = fake_client.models.calls[0]["config"]
+    assert "jarvis" in str(getattr(first_cfg, "system_instruction", ""))
+
+
+def test_fast_path_accepts_in_the_background_suffix(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.router import fast_path as fp_mod
+
+    repo = JarvisRepository(tmp_path / "jarvis_bg.db")
+    repo.upsert_workspace(alias="jarvis", path=str(tmp_path), open_in_background=True)
+    router = FastPathRouter(repository=repo, confirmation_gate=ConfirmationGate())
+
+    monkeypatch.setattr(
+        fp_mod,
+        "open_workspace",
+        lambda alias, _repo: {"status": "ok", "action": "workspace_open", "message": f"opened {alias}", "data": {}},
+    )
+    monkeypatch.setattr(
+        fp_mod,
+        "manage_app",
+        lambda op, app, _python_confirmed=False: {
+            "status": "ok",
+            "action": f"app_{op}",
+            "message": f"{op} {app}",
+            "data": {},
+        },
+    )
+
+    m_ws = router.route("Open Jarvis workspace in the background")
+    assert m_ws is not None
+    assert m_ws.tool_name == "workspace"
+    assert m_ws.result["message"] == "opened jarvis"
+
+    m_app = router.route("Open notepad in background")
+    assert m_app is not None
+    assert m_app.tool_name == "apps"
+    assert m_app.result["message"] == "open notepad"
+
+
+def test_apps_close_filters_explorer_to_cabinet_wclass_and_uwp_calc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.system_tools import apps as apps_mod
+
+    calls: list[dict[str, object]] = []
+
+    def _fake_find(names: set[str]) -> set[int]:
+        if "explorer.exe" in names:
+            return {101}
+        if "calculatorapp.exe" in names:
+            return {202}
+        if "applicationframehost.exe" in names:
+            return {303}
+        return set()
+
+    def _fake_send(
+        pids: set[int],
+        *,
+        class_names: frozenset[str] | None = None,
+        exact_titles: frozenset[str] | None = None,
+    ) -> int:
+        calls.append({"pids": pids, "class_names": class_names, "exact_titles": exact_titles})
+        return 1 if 303 in pids or 101 in pids else 0
+
+    monkeypatch.setattr(apps_mod, "_find_pids_by_name", _fake_find)
+    monkeypatch.setattr(apps_mod, "_send_wm_close_to_pids", _fake_send)
+
+    res_exp = apps_mod.manage_app("close", "explorer")
+    assert res_exp["status"] == "ok"
+    assert calls[0]["class_names"] == frozenset({"CabinetWClass"})
+
+    calls.clear()
+    res_calc = apps_mod.manage_app("close", "calculator")
+    assert res_calc["status"] == "ok"
+    assert len(calls) == 2
+    assert calls[1]["pids"] == {303}
+    assert calls[1]["class_names"] == frozenset({"ApplicationFrameWindow"})
+    assert calls[1]["exact_titles"] == frozenset({"Calculator"})
+
+
+def test_read_database_tool_is_allowlisted_read_only(tmp_path: Path) -> None:
+    repo = JarvisRepository(tmp_path / "jarvis_read.db")
+    repo.upsert_workspace(alias="jarvis", path=str(tmp_path), open_in_background=True)
+    i_ok = repo.log_interaction(
+        raw_transcript="check battery",
+        route="local_fast_path",
+        tool_name="performance",
+        status="ok",
+        latency_ms=12.0,
+    )
+    repo.log_interaction(
+        raw_transcript="set brightness to 50",
+        route="local_fast_path",
+        tool_name="brightness",
+        status="unsupported",
+        error_message="DDC/CI blocked",
+        latency_ms=20.0,
+    )
+    repo.log_cost(
+        service="vertex_ai",
+        model_or_voice="gemini-3.5-flash-lite",
+        interaction_id=i_ok,
+        input_tokens=100,
+        output_tokens=20,
+        cost_usd=0.00008,
+        cost_inr=0.007391,
+        fx_rate_inr=92.39,
+    )
+
+    executor = ToolExecutor(repository=repo, confirmation_gate=ConfirmationGate(), daily_cap=50)
+
+    # Ensure schema exposes no arbitrary SQL parameter
+    db_decl = next(
+        fd for fd in executor.gemini_tool.function_declarations if fd.name == "read_database"
+    )
+    assert "sql" not in db_decl.parameters_json_schema.get("properties", {})
+
+    summary = executor.execute("read_database", {"query_type": "cost_summary"})
+    assert summary["status"] == "ok"
+    assert summary["data"]["total_interactions"] == 2
+    assert summary["data"]["vertex_daily_cap"] == 50
+
+    recent = executor.execute("read_database", {"query_type": "recent_interactions", "limit": 999})
+    assert recent["status"] == "ok"
+    assert recent["data"]["count"] == 2
+
+    costs = executor.execute("read_database", {"query_type": "recent_costs", "limit": 5})
+    assert costs["status"] == "ok"
+    assert costs["data"]["count"] == 1
+
+    ws = executor.execute("read_database", {"query_type": "workspaces"})
+    assert ws["status"] == "ok"
+    assert ws["data"]["count"] == 1
+
+    errs = executor.execute("read_database", {"query_type": "errors"})
+    assert errs["status"] == "ok"
+    assert errs["data"]["count"] == 1
+    assert errs["data"]["rows"][0]["status"] == "unsupported"
+
+    bad_ym = executor.execute(
+        "read_database", {"query_type": "cost_summary", "year_month": "2026-99"}
+    )
+    assert bad_ym["status"] == "error"
+
+    bad_q = executor.execute("read_database", {"query_type": "drop_table"})
+    assert bad_q["status"] == "error"

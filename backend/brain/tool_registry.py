@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from google.genai import types
 
+from backend.config import CHIRP_FREE_TIER_CHARS_PER_MONTH
 from backend.db.repository import JarvisRepository
+
+_YEAR_MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+_MAX_DB_READ_LIMIT = 25
 from backend.system_tools.apps import ALLOWED_APPS, manage_app
 from backend.system_tools.brightness import control_brightness
 from backend.system_tools.contracts import ConfirmationGate, make_result
@@ -16,9 +21,28 @@ from backend.system_tools.volume import control_volume
 from backend.system_tools.workspace import open_workspace
 
 
-def build_gemini_tool_declarations() -> types.Tool:
+def build_gemini_tool_declarations(
+    workspace_aliases: list[str] | None = None,
+) -> types.Tool:
     """Build strict JSON declarations for the 6 Windows system tools."""
     allowed_app_list = ", ".join(sorted(ALLOWED_APPS.keys()))
+    aliases = [a.strip() for a in (workspace_aliases or []) if a.strip()]
+    ws_schema: dict[str, Any] = {
+        "type": "string",
+        "description": (
+            f"Registered workspace alias. Available: {', '.join(aliases)}."
+            if aliases
+            else "Registered workspace alias (e.g., 'jarvis')."
+        ),
+    }
+    if aliases:
+        ws_schema["enum"] = aliases
+    ws_desc = (
+        f"Open an allowlisted workspace folder from SQLite without stealing keyboard focus. "
+        f"Registered aliases: {', '.join(aliases)}."
+        if aliases
+        else "Open an allowlisted workspace folder from SQLite without stealing keyboard focus."
+    )
     declarations = [
         types.FunctionDeclaration(
             name="control_volume",
@@ -82,14 +106,11 @@ def build_gemini_tool_declarations() -> types.Tool:
         ),
         types.FunctionDeclaration(
             name="open_workspace",
-            description="Open an allowlisted workspace folder from SQLite without stealing keyboard focus.",
+            description=ws_desc,
             parameters_json_schema={
                 "type": "object",
                 "properties": {
-                    "alias": {
-                        "type": "string",
-                        "description": "Registered workspace alias (e.g., 'jarvis').",
-                    },
+                    "alias": ws_schema,
                 },
                 "required": ["alias"],
             },
@@ -129,6 +150,38 @@ def build_gemini_tool_declarations() -> types.Tool:
                 "required": ["metric"],
             },
         ),
+        types.FunctionDeclaration(
+            name="read_database",
+            description=(
+                "Read-only access to Jarvis's local SQLite database (no SQL or writes allowed). "
+                "Supports monthly cost summary, recent interactions, recent cost entries, "
+                "registered workspaces, and recent errors."
+            ),
+            parameters_json_schema={
+                "type": "object",
+                "properties": {
+                    "query_type": {
+                        "type": "string",
+                        "enum": [
+                            "cost_summary",
+                            "recent_interactions",
+                            "recent_costs",
+                            "workspaces",
+                            "errors",
+                        ],
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Max rows to return for list queries (1-25, default 5).",
+                    },
+                    "year_month": {
+                        "type": "string",
+                        "description": "Optional UTC month filter in YYYY-MM format for cost_summary.",
+                    },
+                },
+                "required": ["query_type"],
+            },
+        ),
     ]
     return types.Tool(function_declarations=declarations)
 
@@ -141,10 +194,28 @@ class ToolExecutor:
         *,
         repository: JarvisRepository,
         confirmation_gate: ConfirmationGate,
+        daily_cap: int = 100,
+        chirp_free_tier_limit: int = CHIRP_FREE_TIER_CHARS_PER_MONTH,
     ) -> None:
         self.repository = repository
         self.confirmation_gate = confirmation_gate
-        self.gemini_tool = build_gemini_tool_declarations()
+        self.daily_cap = daily_cap
+        self.chirp_free_tier_limit = chirp_free_tier_limit
+        self._gemini_tool = self.build_gemini_tool()
+
+    def get_workspace_aliases(self) -> list[str]:
+        """Fetch currently registered workspace aliases from SQLite."""
+        return [str(ws["alias"]) for ws in self.repository.list_workspaces()]
+
+    def build_gemini_tool(self) -> types.Tool:
+        """Build fresh Gemini tool declarations including live SQLite workspace aliases."""
+        tool = build_gemini_tool_declarations(self.get_workspace_aliases())
+        self._gemini_tool = tool
+        return tool
+
+    @property
+    def gemini_tool(self) -> types.Tool:
+        return self._gemini_tool
 
     def execute(self, name: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
         """Run a registered system tool and return its strict JSON status envelope."""
@@ -198,8 +269,115 @@ class ToolExecutor:
             metric = str(params.get("metric", "summary"))
             return get_performance_status(metric)
 
+        if name == "read_database":
+            return self._execute_read_database(params)
+
         return make_result(
             "error",
             name or "unknown_tool",
             f"Unknown or unregistered tool '{name}'.",
         )
+
+    def _execute_read_database(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Safely serve allowlisted read-only queries against Jarvis's SQLite database."""
+        query_type = str(params.get("query_type", "")).strip().lower()
+        raw_limit = params.get("limit", 5)
+        try:
+            limit = max(1, min(_MAX_DB_READ_LIMIT, int(raw_limit)))
+        except (TypeError, ValueError):
+            limit = 5
+
+        try:
+            if query_type == "cost_summary":
+                raw_ym = params.get("year_month")
+                year_month: str | None = None
+                if raw_ym is not None and str(raw_ym).strip():
+                    candidate = str(raw_ym).strip()
+                    if not _YEAR_MONTH_RE.match(candidate):
+                        return make_result(
+                            "error",
+                            "read_database",
+                            f"Invalid year_month '{candidate}'; expected YYYY-MM format.",
+                        )
+                    year_month = candidate
+                summary, vertex_today = self.repository.get_telemetry_snapshot(
+                    chirp_free_tier_limit=self.chirp_free_tier_limit,
+                    year_month=year_month,
+                )
+                summary["vertex_today"] = vertex_today
+                summary["vertex_daily_cap"] = self.daily_cap
+                return make_result(
+                    "ok",
+                    "read_database",
+                    (
+                        f"In {summary['year_month']}, you made {summary['total_interactions']} commands, "
+                        f"spent ₹{summary['total_cost_inr']:.4f} "
+                        f"({vertex_today}/{self.daily_cap} Vertex calls today), "
+                        f"with {summary['chirp_free_tier_remaining']:,} Chirp characters remaining."
+                    ),
+                    summary,
+                )
+
+            if query_type == "recent_interactions":
+                rows = self.repository.list_recent_interactions(limit=limit)
+                return make_result(
+                    "ok",
+                    "read_database",
+                    f"Retrieved the last {len(rows)} interactions.",
+                    {"rows": rows, "count": len(rows)},
+                )
+
+            if query_type == "recent_costs":
+                rows = self.repository.list_recent_costs(limit=limit)
+                return make_result(
+                    "ok",
+                    "read_database",
+                    f"Retrieved the last {len(rows)} cost ledger entries.",
+                    {"rows": rows, "count": len(rows)},
+                )
+
+            if query_type == "workspaces":
+                rows = self.repository.list_workspaces()
+                aliases = [str(ws["alias"]) for ws in rows]
+                msg = (
+                    f"Registered workspaces: {', '.join(aliases)}."
+                    if aliases
+                    else "No workspaces are registered yet."
+                )
+                return make_result(
+                    "ok",
+                    "read_database",
+                    msg,
+                    {"workspaces": rows, "count": len(rows)},
+                )
+
+            if query_type == "errors":
+                rows = self.repository.list_recent_errors(limit=limit)
+                return make_result(
+                    "ok",
+                    "read_database",
+                    f"Retrieved the last {len(rows)} failed or unsupported interactions.",
+                    {"rows": rows, "count": len(rows)},
+                )
+
+            return make_result(
+                "error",
+                "read_database",
+                f"Unsupported read_database query_type '{query_type}'.",
+                {
+                    "supported_query_types": [
+                        "cost_summary",
+                        "recent_interactions",
+                        "recent_costs",
+                        "workspaces",
+                        "errors",
+                    ]
+                },
+            )
+        except Exception as exc:
+            return make_result(
+                "error",
+                "read_database",
+                f"Failed to read database: {exc}",
+                {"query_type": query_type},
+            )
