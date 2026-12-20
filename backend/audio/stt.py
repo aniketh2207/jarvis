@@ -137,14 +137,19 @@ class SpeechToText:
                 raw = self._model.recognize(audio_f32, sample_rate=16000)
                 transcript = str(raw or "").strip()
             else:
-                segments, _ = self._model.transcribe(
-                    audio_f32,
-                    language="en",
-                    vad_filter=False,
-                    beam_size=getattr(self, "beam_size", 3),
-                    initial_prompt=getattr(self, "initial_prompt", DEFAULT_WHISPER_INITIAL_PROMPT),
-                    condition_on_previous_text=False,
-                )
+                # Distilled Whisper models (e.g. distil-medium.en) can collapse to empty
+                # output when given a long initial_prompt, so only pass it to standard models.
+                transcribe_kwargs: dict[str, Any] = {
+                    "language": "en",
+                    "vad_filter": False,
+                    "beam_size": getattr(self, "beam_size", 3),
+                    "condition_on_previous_text": False,
+                }
+                if "distil" not in self.model_name.lower():
+                    prompt = getattr(self, "initial_prompt", DEFAULT_WHISPER_INITIAL_PROMPT)
+                    if prompt:
+                        transcribe_kwargs["initial_prompt"] = prompt
+                segments, _ = self._model.transcribe(audio_f32, **transcribe_kwargs)
                 transcript = " ".join(
                     seg.text.strip() for seg in segments if seg.text.strip()
                 ).strip()

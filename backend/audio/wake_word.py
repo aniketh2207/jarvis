@@ -347,10 +347,10 @@ class WakeWordSession:
             pcm.fill(0)
             del pcm
 
-            # Normalize quiet microphone captures without over-amplifying room hiss
+            # Normalize quiet microphone captures so STT transcribes cleanly
             peak_amp = float(np.max(np.abs(audio_f32)))
             if 1e-4 < peak_amp < 0.5:
-                audio_f32 *= min(8.0, 0.5 / peak_amp)
+                audio_f32 *= min(20.0, 0.5 / peak_amp)
 
             return audio_f32
         finally:

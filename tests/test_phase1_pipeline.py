@@ -201,6 +201,7 @@ def test_stt_scrubs_audio_buffer_after_transcribe() -> None:
         captured_kwargs.update(kwargs)
         return ([SimpleNamespace(text="hello jarvis")], None)
 
+    # Distilled Whisper models must NOT receive initial_prompt (prevents empty output bug)
     stt = SpeechToText.__new__(SpeechToText)
     stt.model_name = "distil-medium.en"
     stt.device = "cpu"
@@ -216,8 +217,16 @@ def test_stt_scrubs_audio_buffer_after_transcribe() -> None:
     assert latency >= 0.0
     assert captured_kwargs["beam_size"] == 3
     assert captured_kwargs["condition_on_previous_text"] is False
-    assert captured_kwargs["initial_prompt"] == "Jarvis, go to sleep"
+    assert "initial_prompt" not in captured_kwargs
     assert np.all(audio == 0.0)
+
+    # Standard (non-distilled) Whisper models should receive initial_prompt
+    captured_kwargs.clear()
+    stt.model_name = "small.en"
+    audio2 = np.ones(1600, dtype=np.float32) * 0.25
+    stt.transcribe(audio2)
+    assert captured_kwargs["initial_prompt"] == "Jarvis, go to sleep"
+    assert np.all(audio2 == 0.0)
 
 
 def test_process_transcript_and_cost_report_cli(
@@ -316,7 +325,7 @@ def test_capture_utterance_handles_quiet_mic_levels(monkeypatch: pytest.MonkeyPa
 
     audio_f32 = session.capture_utterance(debug=False, play_chime=False)
     assert audio_f32.size >= 480 * 6
-    assert float(np.max(np.abs(audio_f32))) >= 0.04
+    assert float(np.max(np.abs(audio_f32))) >= 0.1
 
     # Verify a transient 2-frame click/pop does NOT trigger capture
     for _ in range(2):
