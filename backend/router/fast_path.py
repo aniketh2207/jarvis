@@ -19,13 +19,22 @@ from backend.system_tools.workspace import open_workspace
 
 _CONFIRM_WORDS = frozenset({
     "yes",
+    "yeah",
+    "yep",
+    "yup",
+    "ok",
+    "okay",
     "confirm",
     "confirmed",
+    "conform",  # common STT mishear of "confirm"
+    "i confirm",
+    "approved",
     "proceed",
     "do it",
     "go ahead",
     "yes do it",
     "yes confirm",
+    "yes please",
     "lock it",
     "close it",
     "sure",
@@ -33,14 +42,19 @@ _CONFIRM_WORDS = frozenset({
 
 _REJECT_WORDS = frozenset({
     "no",
+    "nope",
     "cancel",
     "abort",
     "never mind",
     "nevermind",
     "stop",
+    "wait",
     "dont",
     "do not",
 })
+
+_CONFIRM_PREFIXES = ("confirm ", "conform ", "i confirm ", "yes confirm ", "yes i confirm ", "yes please ")
+_NEGATION_TOKENS = frozenset({"no", "not", "dont", "cancel", "abort", "stop", "wait", "never", "nope"})
 
 
 @dataclass(frozen=True)
@@ -70,7 +84,13 @@ class FastPathRouter:
             return None
 
         t0 = time.perf_counter()
-        if normalized in _CONFIRM_WORDS:
+        words = set(normalized.split())
+        has_negation = bool(words & _NEGATION_TOKENS)
+        is_confirm = normalized in _CONFIRM_WORDS or (
+            not has_negation
+            and any(normalized.startswith(prefix) for prefix in _CONFIRM_PREFIXES)
+        )
+        if is_confirm:
             self.confirmation_gate.pop_active()
             if pending.tool_name == "media_focus":
                 res = control_media_focus(

@@ -491,3 +491,48 @@ def test_read_database_tool_is_allowlisted_read_only(tmp_path: Path) -> None:
 
     bad_q = executor.execute("read_database", {"query_type": "drop_table"})
     assert bad_q["status"] == "error"
+
+
+def test_confirmation_gate_accepts_natural_confirm_and_rejects_negation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.router import fast_path as fp_mod
+
+    repo = JarvisRepository(tmp_path / "jarvis_confirm.db")
+    gate = ConfirmationGate()
+    router = FastPathRouter(repository=repo, confirmation_gate=gate)
+
+    monkeypatch.setattr(
+        fp_mod,
+        "manage_app",
+        lambda op, app, _python_confirmed=False: {
+            "status": "ok" if _python_confirmed else "needs_confirmation",
+            "action": f"app_{op}",
+            "message": f"confirmed={_python_confirmed}",
+            "data": {"app": app},
+        },
+    )
+
+    for utterance in ("conform.", "I confirm, close VS Code.", "Yes, confirm close it."):
+        gate.set_pending(
+            tool_name="apps",
+            action="app_close",
+            kwargs={"operation": "close", "app_name": "vscode"},
+            prompt_message="confirm?",
+        )
+        m = router.route(utterance)
+        assert m is not None, utterance
+        assert m.result["status"] == "ok", utterance
+        assert gate.get_active() is None
+
+    # A confirm prefix paired with negation must NOT execute the destructive action
+    gate.set_pending(
+        tool_name="apps",
+        action="app_close",
+        kwargs={"operation": "close", "app_name": "vscode"},
+        prompt_message="confirm?",
+    )
+    m_neg = router.route("Confirm do not close it")
+    assert m_neg is None
+    assert gate.get_active() is not None

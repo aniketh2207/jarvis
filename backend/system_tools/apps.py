@@ -94,6 +94,7 @@ ALLOWED_APPS: dict[str, AppSpec] = {
         candidate_paths=_expand_candidates(
             r"%LOCALAPPDATA%\Programs\cursor\Cursor.exe",
             r"%LOCALAPPDATA%\cursor\Cursor.exe",
+            r"C:\Program Files\cursor\Cursor.exe",
         ),
         which_names=("cursor.exe",),
         destructive_close=True,
