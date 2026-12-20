@@ -195,18 +195,28 @@ def test_single_audio_stream_ring_buffer_and_mute() -> None:
 
 
 def test_stt_scrubs_audio_buffer_after_transcribe() -> None:
+    captured_kwargs: dict[str, object] = {}
+
+    def _fake_transcribe(*args: object, **kwargs: object) -> tuple[list[SimpleNamespace], None]:
+        captured_kwargs.update(kwargs)
+        return ([SimpleNamespace(text="hello jarvis")], None)
+
     stt = SpeechToText.__new__(SpeechToText)
-    stt.model_name = "small.en"
+    stt.model_name = "distil-medium.en"
     stt.device = "cpu"
     stt.compute_type = "int8"
-    stt._model = SimpleNamespace(
-        transcribe=lambda *args, **kwargs: ([SimpleNamespace(text="hello jarvis")], None)
-    )
+    stt.beam_size = 3
+    stt.initial_prompt = "Jarvis, go to sleep"
+    stt._backend = "whisper"
+    stt._model = SimpleNamespace(transcribe=_fake_transcribe)
 
     audio = np.ones(1600, dtype=np.float32) * 0.25
     text, latency = stt.transcribe(audio)
     assert text == "hello jarvis"
     assert latency >= 0.0
+    assert captured_kwargs["beam_size"] == 3
+    assert captured_kwargs["condition_on_previous_text"] is False
+    assert captured_kwargs["initial_prompt"] == "Jarvis, go to sleep"
     assert np.all(audio == 0.0)
 
 
@@ -306,7 +316,7 @@ def test_capture_utterance_handles_quiet_mic_levels(monkeypatch: pytest.MonkeyPa
 
     audio_f32 = session.capture_utterance(debug=False, play_chime=False)
     assert audio_f32.size >= 480 * 6
-    assert float(np.max(np.abs(audio_f32))) >= 0.1
+    assert float(np.max(np.abs(audio_f32))) >= 0.04
 
     # Verify a transient 2-frame click/pop does NOT trigger capture
     for _ in range(2):

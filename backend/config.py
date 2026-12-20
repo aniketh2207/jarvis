@@ -97,7 +97,7 @@ def load_settings(env_path: Path | None = None) -> Settings:
 
     db_path = _resolve_db_path(os.getenv("DB_PATH", "./data/jarvis.db"), PROJECT_ROOT)
     stt_device = _parse_stt_device(os.getenv("STT_DEVICE", "cuda"))
-    stt_model = os.getenv("STT_MODEL", "nemo-parakeet-tdt-0.6b-v2").strip()
+    stt_model = os.getenv("STT_MODEL", "distil-medium.en").strip()
     stt_compute_type = os.getenv("STT_COMPUTE_TYPE", "int8").strip()
 
     audio_sample_rate = int(os.getenv("AUDIO_SAMPLE_RATE", "16000"))

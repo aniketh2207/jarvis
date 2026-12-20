@@ -13,6 +13,14 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_WHISPER_INITIAL_PROMPT = (
+    "Jarvis, Hey Jarvis, go to sleep, stand by, at ease, take five, take a break, "
+    "all right, thank you, volume, mute, unmute, brightness, play, pause, next track, "
+    "previous track, lock screen, Focus Assist, open workspace, in the background, "
+    "Cursor, VS Code, Chrome, Edge, Notepad, Calculator, File Explorer, "
+    "Windows Terminal, Task Manager, CPU, RAM, disk, battery, cost summary."
+)
+
 
 def _is_onnx_asr_model(model_name: str) -> bool:
     """Return True if `model_name` selects an onnx-asr model (e.g., NVIDIA Parakeet)."""
@@ -49,9 +57,11 @@ class SpeechToText:
 
     def __init__(
         self,
-        model_name: str = "nemo-parakeet-tdt-0.6b-v2",
+        model_name: str = "distil-medium.en",
         device: str = "cuda",
         compute_type: str = "int8",
+        beam_size: int = 3,
+        initial_prompt: str = DEFAULT_WHISPER_INITIAL_PROMPT,
     ) -> None:
         if device == "cuda":
             register_nvidia_venv_dlls()
@@ -59,6 +69,8 @@ class SpeechToText:
         self.model_name = model_name
         self.device = device
         self.compute_type = compute_type
+        self.beam_size = max(1, int(beam_size))
+        self.initial_prompt = initial_prompt
         self._model: Any
 
         if _is_onnx_asr_model(model_name):
@@ -129,7 +141,9 @@ class SpeechToText:
                     audio_f32,
                     language="en",
                     vad_filter=False,
-                    beam_size=1,
+                    beam_size=getattr(self, "beam_size", 3),
+                    initial_prompt=getattr(self, "initial_prompt", DEFAULT_WHISPER_INITIAL_PROMPT),
+                    condition_on_previous_text=False,
                 )
                 transcript = " ".join(
                     seg.text.strip() for seg in segments if seg.text.strip()

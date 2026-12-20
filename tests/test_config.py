@@ -32,7 +32,7 @@ def test_load_settings_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
 
     settings = load_settings(env_path=tmp_path / "nonexistent.env")
     assert settings.stt_device == "cuda"
-    assert settings.stt_model == "nemo-parakeet-tdt-0.6b-v2"
+    assert settings.stt_model == "distil-medium.en"
     assert settings.stt_compute_type == "int8"
     assert settings.audio_sample_rate == 16000
     assert settings.audio_channels == 1
