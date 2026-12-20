@@ -6,14 +6,17 @@ import asyncio
 import json
 import logging
 import os
+import shutil
+import subprocess
 import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any, AsyncIterator, Literal
+from typing import Any, AsyncIterator, Callable, Literal
 
 import psutil
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 
 from backend.config import Settings
 from backend.db.repository import JarvisRepository
@@ -23,9 +26,81 @@ logger = logging.getLogger(__name__)
 HudState = Literal["idle", "listening", "thinking", "speaking", "error"]
 HUD_STATES = frozenset({"idle", "listening", "thinking", "speaking", "error"})
 
+ALLOWED_LOCAL_ORIGINS = frozenset({
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+    "tauri://localhost",
+    "http://127.0.0.1:1420",
+    "http://localhost:1420",
+    "http://127.0.0.1:8765",
+    "http://localhost:8765",
+})
+
+
+def _is_allowed_ws_origin(
+    origin: str | None,
+    allowed_origins: set[str] | frozenset[str] = ALLOWED_LOCAL_ORIGINS,
+) -> bool:
+    """Allow local Tauri/Vite origins and origin-less non-browser clients; block rogue web tabs."""
+    if not origin:
+        return True
+    return origin.strip().rstrip("/").lower() in allowed_origins
+
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def _read_gpu_vram() -> dict[str, float | None]:
+    """Read live NVIDIA GPU utilization and VRAM usage via nvidia-smi (non-fatal if absent)."""
+    if shutil.which("nvidia-smi") is None:
+        return {
+            "gpu_percent": None,
+            "vram_percent": None,
+            "vram_used_gb": None,
+            "vram_total_gb": None,
+        }
+    try:
+        proc = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=utilization.gpu,memory.used,memory.total",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return {
+                "gpu_percent": None,
+                "vram_percent": None,
+                "vram_used_gb": None,
+                "vram_total_gb": None,
+            }
+        first_line = proc.stdout.strip().splitlines()[0]
+        parts = [p.strip() for p in first_line.split(",")]
+        if len(parts) < 3:
+            raise ValueError(f"Unexpected nvidia-smi output: {first_line!r}")
+        gpu_pct = round(float(parts[0]), 1)
+        used_mb = float(parts[1])
+        total_mb = float(parts[2])
+        vram_pct = round((used_mb / total_mb) * 100.0, 1) if total_mb > 0 else 0.0
+        return {
+            "gpu_percent": gpu_pct,
+            "vram_percent": vram_pct,
+            "vram_used_gb": round(used_mb / 1024.0, 2),
+            "vram_total_gb": round(total_mb / 1024.0, 1),
+        }
+    except Exception as exc:
+        logger.debug("GPU VRAM telemetry unavailable: %s", exc)
+        return {
+            "gpu_percent": None,
+            "vram_percent": None,
+            "vram_used_gb": None,
+            "vram_total_gb": None,
+        }
 
 
 def collect_live_telemetry(
@@ -48,10 +123,10 @@ def collect_live_telemetry(
     battery_pct = round(float(batt.percent), 1) if batt is not None else None
     power_plugged = bool(batt.power_plugged) if batt is not None else None
 
-    summary = repository.get_monthly_summary(
+    summary, vertex_today = repository.get_telemetry_snapshot(
         chirp_free_tier_limit=settings.chirp_free_tier_chars_per_month
     )
-    vertex_today = repository.get_daily_vertex_call_count()
+    gpu_stats = _read_gpu_vram()
 
     return {
         "type": "telemetry",
@@ -59,6 +134,10 @@ def collect_live_telemetry(
         "ram_percent": ram_pct,
         "ram_used_gb": ram_used_gb,
         "ram_total_gb": ram_total_gb,
+        "gpu_percent": gpu_stats["gpu_percent"],
+        "vram_percent": gpu_stats["vram_percent"],
+        "vram_used_gb": gpu_stats["vram_used_gb"],
+        "vram_total_gb": gpu_stats["vram_total_gb"],
         "disk_percent": disk_pct,
         "disk_free_gb": disk_free_gb,
         "battery_percent": battery_pct,
@@ -83,9 +162,33 @@ class HudEventBroadcaster:
         self._state_lock = threading.Lock()
         self._current_state: HudState = "idle"
         self._current_detail: str = "Standing by"
+        self._voice_loop_alive: bool = False
+        self._voice_loop_error: str | None = None
+        self._recent_provider: Callable[[int], list[dict[str, Any]]] | None = None
         self._last_audio_emit: float = 0.0
         self.manual_trigger_event = threading.Event()
         self.stop_event = threading.Event()
+
+    @property
+    def voice_loop_alive(self) -> bool:
+        with self._state_lock:
+            return self._voice_loop_alive
+
+    @property
+    def voice_loop_error(self) -> str | None:
+        with self._state_lock:
+            return self._voice_loop_error
+
+    def set_voice_loop_alive(self, alive: bool, *, error: str | None = None) -> None:
+        with self._state_lock:
+            self._voice_loop_alive = alive
+            if error is not None:
+                self._voice_loop_error = error
+            elif alive:
+                self._voice_loop_error = None
+
+    def set_recent_provider(self, provider: Callable[[int], list[dict[str, Any]]]) -> None:
+        self._recent_provider = provider
 
     @property
     def current_state(self) -> HudState:
@@ -202,7 +305,19 @@ class HudEventBroadcaster:
             "timestamp": _utc_now_iso(),
         }
         self._dispatch(payload)
+        self.emit_recent(limit=3)
         return payload
+
+    def emit_recent(self, limit: int = 3) -> None:
+        """Push the latest interaction history to connected HUD clients over WebSocket."""
+        provider = self._recent_provider
+        if provider is None or self.client_count() == 0:
+            return
+        try:
+            items = provider(limit)
+            self._dispatch({"type": "recent", "items": items})
+        except Exception as exc:
+            logger.debug("Recent interactions broadcast skipped: %s", exc)
 
     def emit_telemetry(self, telemetry: dict[str, Any]) -> None:
         """Broadcast system telemetry snapshot to connected HUD clients."""
@@ -241,14 +356,32 @@ def create_daemon_app(
             task.cancel()
 
     app = FastAPI(title="Jarvis v1 Local HUD Daemon", version="1.0.0", lifespan=lifespan)
+    allowed_origins = set(ALLOWED_LOCAL_ORIGINS)
+    allowed_origins.add(f"http://127.0.0.1:{settings.hud_ws_port}")
+    allowed_origins.add(f"http://localhost:{settings.hud_ws_port}")
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=sorted(allowed_origins),
+        allow_credentials=False,
+        allow_methods=["GET"],
+        allow_headers=["*"],
+    )
+    broadcaster.set_recent_provider(
+        lambda limit=3: repository.list_recent_interactions(limit=limit)
+    )
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "status": "ok",
             "state": broadcaster.current_state,
             "clients": broadcaster.client_count(),
+            "voice_loop_alive": broadcaster.voice_loop_alive,
         }
+        if broadcaster.voice_loop_error:
+            payload["voice_loop_error"] = broadcaster.voice_loop_error
+        return payload
 
     @app.get("/cost-summary")
     async def cost_summary() -> dict[str, Any]:
@@ -266,12 +399,23 @@ def create_daemon_app(
 
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket) -> None:
+        origin = websocket.headers.get("origin")
+        if not _is_allowed_ws_origin(origin, allowed_origins):
+            logger.warning("Rejected WebSocket connection from disallowed origin: %s", origin)
+            await websocket.close(code=1008)
+            return
         await websocket.accept()
         broadcaster.register(websocket)
         try:
             await websocket.send_text(json.dumps(broadcaster.state_snapshot()))
             await websocket.send_text(
                 json.dumps(collect_live_telemetry(repository, settings))
+            )
+            await websocket.send_text(
+                json.dumps({
+                    "type": "recent",
+                    "items": repository.list_recent_interactions(limit=3),
+                })
             )
             while True:
                 raw = await websocket.receive_text()
@@ -290,6 +434,13 @@ def create_daemon_app(
                 elif msg_type == "request_telemetry":
                     await websocket.send_text(
                         json.dumps(collect_live_telemetry(repository, settings))
+                    )
+                elif msg_type == "request_recent":
+                    await websocket.send_text(
+                        json.dumps({
+                            "type": "recent",
+                            "items": repository.list_recent_interactions(limit=3),
+                        })
                     )
                 elif msg_type == "ping":
                     await websocket.send_text(json.dumps({"type": "pong"}))

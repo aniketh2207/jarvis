@@ -21,6 +21,10 @@ interface TelemetryEvent {
   ram_percent: number;
   ram_used_gb: number;
   ram_total_gb: number;
+  gpu_percent?: number | null;
+  vram_percent?: number | null;
+  vram_used_gb?: number | null;
+  vram_total_gb?: number | null;
   disk_percent: number;
   disk_free_gb: number;
   battery_percent: number | null;
@@ -55,6 +59,11 @@ interface RecentInteraction {
   latency_ms: number;
 }
 
+interface RecentEvent {
+  type: "recent";
+  items: RecentInteraction[];
+}
+
 interface HudRegion {
   x: number;
   y: number;
@@ -65,9 +74,8 @@ interface HudRegion {
 
 const WS_URL =
   import.meta.env.VITE_JARVIS_WS_URL ?? "ws://127.0.0.1:8765/ws";
-const HTTP_BASE = WS_URL.replace(/^ws(s?):\/\//, "http$1://").replace(/\/ws$/, "");
 
-const BASE_SPHERE_SIZE = 460;
+const BASE_SPHERE_SIZE = 240;
 const MIN_HUD_SCALE = 0.5;
 const MAX_HUD_SCALE = 1.8;
 const SCALE_PRESETS = [0.7, 1.0, 1.3, 1.6];
@@ -108,18 +116,6 @@ export default function App() {
   const sphereZoneRef = useRef<HTMLDivElement | null>(null);
   const metaBarRef = useRef<HTMLDivElement | null>(null);
   const drawerRef = useRef<HTMLDivElement | null>(null);
-
-  const fetchRecent = useCallback(async () => {
-    try {
-      const resp = await fetch(`${HTTP_BASE}/recent?limit=3`);
-      if (resp.ok) {
-        const rows = (await resp.json()) as RecentInteraction[];
-        setRecent(rows);
-      }
-    } catch {
-      // Daemon offline
-    }
-  }, []);
 
   const syncInteractiveRegions = useCallback(() => {
     const regions: HudRegion[] = [];
@@ -212,7 +208,6 @@ export default function App() {
 
       ws.onopen = () => {
         setConnected(true);
-        fetchRecent();
       };
 
       ws.onmessage = (event) => {
@@ -221,7 +216,8 @@ export default function App() {
             | StateEvent
             | AudioLevelEvent
             | TelemetryEvent
-            | ToastEvent;
+            | ToastEvent
+            | RecentEvent;
 
           if (payload.type === "state") {
             setOrbState(payload.state);
@@ -232,9 +228,10 @@ export default function App() {
             setAudioLevel(payload.level);
           } else if (payload.type === "telemetry") {
             setTelemetry(payload);
+          } else if (payload.type === "recent" && Array.isArray(payload.items)) {
+            setRecent(payload.items);
           } else if (payload.type === "toast") {
             setToast(payload);
-            fetchRecent();
             if (toastTimerRef.current !== null) {
               window.clearTimeout(toastTimerRef.current);
             }
@@ -269,7 +266,7 @@ export default function App() {
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
       wsRef.current?.close();
     };
-  }, [fetchRecent]);
+  }, []);
 
   const handleEngageVoice = () => {
     const ws = wsRef.current;
@@ -323,6 +320,24 @@ export default function App() {
                 </div>
                 <span className="m-val">
                   {telemetry ? `${telemetry.ram_used_gb}/${telemetry.ram_total_gb}G` : "--"}
+                </span>
+              </div>
+
+              <div className="m-row">
+                <span className="m-lbl">VRAM</span>
+                <div className="m-track">
+                  <div
+                    className="m-fill"
+                    style={{ width: `${Math.min(100, telemetry?.vram_percent ?? 0)}%` }}
+                  />
+                </div>
+                <span className="m-val">
+                  {telemetry?.vram_used_gb !== null &&
+                  telemetry?.vram_used_gb !== undefined &&
+                  telemetry?.vram_total_gb !== null &&
+                  telemetry?.vram_total_gb !== undefined
+                    ? `${telemetry.vram_used_gb.toFixed(1)}/${telemetry.vram_total_gb.toFixed(0)}G`
+                    : "--"}
                 </span>
               </div>
 

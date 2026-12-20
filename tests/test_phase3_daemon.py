@@ -54,6 +54,14 @@ def test_daemon_websocket_sync_trigger_and_broadcast(tmp_path: Path, monkeypatch
         health = client.get("/health")
         assert health.status_code == 200
         assert health.json()["status"] == "ok"
+        assert health.json()["voice_loop_alive"] is False
+
+        cors_ok = client.get("/recent", headers={"Origin": "http://tauri.localhost"})
+        assert cors_ok.status_code == 200
+        assert cors_ok.headers.get("access-control-allow-origin") == "http://tauri.localhost"
+
+        cors_bad = client.get("/recent", headers={"Origin": "https://evil.example"})
+        assert cors_bad.headers.get("access-control-allow-origin") is None
 
         cost = client.get("/cost-summary")
         assert cost.status_code == 200
@@ -63,6 +71,9 @@ def test_daemon_websocket_sync_trigger_and_broadcast(tmp_path: Path, monkeypatch
         assert telem.status_code == 200
         assert "cpu_percent" in telem.json()
         assert "ram_percent" in telem.json()
+        assert "vram_percent" in telem.json()
+        assert "vram_used_gb" in telem.json()
+        assert "vram_total_gb" in telem.json()
 
         recent = client.get("/recent")
         assert recent.status_code == 200
@@ -75,6 +86,10 @@ def test_daemon_websocket_sync_trigger_and_broadcast(tmp_path: Path, monkeypatch
 
             init_telem = ws.receive_json()
             assert init_telem["type"] == "telemetry"
+
+            init_recent = ws.receive_json()
+            assert init_recent["type"] == "recent"
+            assert isinstance(init_recent["items"], list)
 
             ws.send_json({"type": "ping"})
             assert ws.receive_json() == {"type": "pong"}
@@ -104,3 +119,12 @@ def test_daemon_websocket_sync_trigger_and_broadcast(tmp_path: Path, monkeypatch
             assert toast_msg["type"] == "toast"
             assert toast_msg["status"] == "unsupported"
             assert toast_msg["duration_ms"] == 4500
+
+            recent_push = ws.receive_json()
+            assert recent_push["type"] == "recent"
+
+        with pytest.raises(Exception):
+            with client.websocket_connect(
+                "/ws", headers={"Origin": "https://evil.example"}
+            ):
+                pass
