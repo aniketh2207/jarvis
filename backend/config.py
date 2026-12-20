@@ -11,6 +11,33 @@ from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CHIRP_FREE_TIER_CHARS_PER_MONTH = 1_000_000
+DEFAULT_USD_TO_INR = 92.39
+DEFAULT_VERTEX_MODEL = "gemini-3.5-flash-lite"
+
+# Vertex AI global-endpoint token rates: (input_usd_per_1m, output_usd_per_1m, cached_usd_per_1m)
+MODEL_RATE_CARD_USD_PER_1M: dict[str, tuple[float, float, float]] = {
+    "gemini-3.5-flash-lite": (0.30, 2.50, 0.03),
+    "gemini-3.5-flash": (1.50, 9.00, 0.15),
+    "gemini-helium": (1.50, 7.50, 0.075),
+    "gemini-4-hydrogen": (1.50, 7.50, 0.075),
+    "gemini-2.5-flash-lite": (0.10, 0.40, 0.025),
+    "gemini-2.5-flash": (0.30, 2.50, 0.075),
+}
+
+
+def resolve_model_rates(model_name: str) -> tuple[float, float, float]:
+    """Lookup (input, output, cached) USD-per-1M rates for a Vertex model name.
+
+    Matches exact names first, then longest prefix (e.g., versioned model IDs).
+    Falls back to the default model's rate card if unrecognized.
+    """
+    normalized = model_name.strip().lower()
+    if normalized in MODEL_RATE_CARD_USD_PER_1M:
+        return MODEL_RATE_CARD_USD_PER_1M[normalized]
+    for key in sorted(MODEL_RATE_CARD_USD_PER_1M, key=len, reverse=True):
+        if normalized.startswith(key):
+            return MODEL_RATE_CARD_USD_PER_1M[key]
+    return MODEL_RATE_CARD_USD_PER_1M[DEFAULT_VERTEX_MODEL]
 
 STTDevice = Literal["cuda", "cpu"]
 
@@ -70,7 +97,7 @@ def load_settings(env_path: Path | None = None) -> Settings:
 
     db_path = _resolve_db_path(os.getenv("DB_PATH", "./data/jarvis.db"), PROJECT_ROOT)
     stt_device = _parse_stt_device(os.getenv("STT_DEVICE", "cuda"))
-    stt_model = os.getenv("STT_MODEL", "small.en").strip()
+    stt_model = os.getenv("STT_MODEL", "nemo-parakeet-tdt-0.6b-v2").strip()
     stt_compute_type = os.getenv("STT_COMPUTE_TYPE", "int8").strip()
 
     audio_sample_rate = int(os.getenv("AUDIO_SAMPLE_RATE", "16000"))
@@ -107,7 +134,7 @@ def load_settings(env_path: Path | None = None) -> Settings:
     if greeting_cooldown_s < 0:
         raise ValueError("GREETING_COOLDOWN_S cannot be negative")
 
-    usd_to_inr = float(os.getenv("USD_TO_INR", "86.50"))
+    usd_to_inr = float(os.getenv("USD_TO_INR", str(DEFAULT_USD_TO_INR)))
     if usd_to_inr <= 0:
         raise ValueError("USD_TO_INR must be positive")
 
@@ -115,9 +142,17 @@ def load_settings(env_path: Path | None = None) -> Settings:
     if vertex_daily_cap < 0:
         raise ValueError("VERTEX_DAILY_CAP cannot be negative")
 
-    vertex_input_usd_per_1m = float(os.getenv("VERTEX_INPUT_USD_PER_1M", "0.30"))
-    vertex_output_usd_per_1m = float(os.getenv("VERTEX_OUTPUT_USD_PER_1M", "2.50"))
-    vertex_cached_usd_per_1m = float(os.getenv("VERTEX_CACHED_USD_PER_1M", "0.075"))
+    vertex_model = os.getenv("VERTEX_MODEL", DEFAULT_VERTEX_MODEL).strip() or DEFAULT_VERTEX_MODEL
+    default_in_rate, default_out_rate, default_cached_rate = resolve_model_rates(vertex_model)
+    vertex_input_usd_per_1m = float(
+        os.getenv("VERTEX_INPUT_USD_PER_1M") or default_in_rate
+    )
+    vertex_output_usd_per_1m = float(
+        os.getenv("VERTEX_OUTPUT_USD_PER_1M") or default_out_rate
+    )
+    vertex_cached_usd_per_1m = float(
+        os.getenv("VERTEX_CACHED_USD_PER_1M") or default_cached_rate
+    )
 
     raw_project = (
         os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCP_PROJECT_ID") or ""
@@ -154,7 +189,7 @@ def load_settings(env_path: Path | None = None) -> Settings:
         vertex_cached_usd_per_1m=vertex_cached_usd_per_1m,
         google_cloud_project=google_cloud_project,
         google_cloud_location=os.getenv("GOOGLE_CLOUD_LOCATION", "global").strip(),
-        vertex_model=os.getenv("VERTEX_MODEL", "gemini-3.5-flash-lite").strip(),
+        vertex_model=vertex_model,
         tts_voice_name=os.getenv("TTS_VOICE_NAME", "en-GB-Chirp3-HD-Charon").strip(),
         hud_ws_host=hud_ws_host,
         hud_ws_port=hud_ws_port,

@@ -23,20 +23,26 @@ def test_load_settings_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
         "GCP_PROJECT_ID",
         "GOOGLE_CLOUD_LOCATION",
         "VERTEX_MODEL",
+        "VERTEX_INPUT_USD_PER_1M",
+        "VERTEX_OUTPUT_USD_PER_1M",
+        "VERTEX_CACHED_USD_PER_1M",
         "TTS_VOICE_NAME",
     ):
         monkeypatch.delenv(key, raising=False)
 
     settings = load_settings(env_path=tmp_path / "nonexistent.env")
     assert settings.stt_device == "cuda"
-    assert settings.stt_model == "small.en"
+    assert settings.stt_model == "nemo-parakeet-tdt-0.6b-v2"
     assert settings.stt_compute_type == "int8"
     assert settings.audio_sample_rate == 16000
     assert settings.audio_channels == 1
-    assert settings.usd_to_inr == 86.50
+    assert settings.usd_to_inr == 92.39
     assert settings.vertex_daily_cap == 100
     assert settings.google_cloud_project is None
     assert settings.vertex_model == "gemini-3.5-flash-lite"
+    assert settings.vertex_input_usd_per_1m == 0.30
+    assert settings.vertex_output_usd_per_1m == 2.50
+    assert settings.vertex_cached_usd_per_1m == 0.03
     assert settings.speech_start_timeout_s == 1.1
     assert settings.follow_up_window_s == 5.0
     assert settings.greeting_cooldown_s == 3600.0
@@ -78,3 +84,24 @@ def test_placeholder_project_becomes_none(monkeypatch: pytest.MonkeyPatch, tmp_p
     monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "your-gcp-project-id")
     settings = load_settings(env_path=tmp_path / "nonexistent.env")
     assert settings.google_cloud_project is None
+
+
+def test_model_rate_card_and_env_override(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    for key in (
+        "VERTEX_MODEL",
+        "VERTEX_INPUT_USD_PER_1M",
+        "VERTEX_OUTPUT_USD_PER_1M",
+        "VERTEX_CACHED_USD_PER_1M",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    monkeypatch.setenv("VERTEX_MODEL", "gemini-helium")
+    settings = load_settings(env_path=tmp_path / "nonexistent.env")
+    assert settings.vertex_input_usd_per_1m == 1.50
+    assert settings.vertex_output_usd_per_1m == 7.50
+    assert settings.vertex_cached_usd_per_1m == 0.075
+
+    monkeypatch.setenv("VERTEX_OUTPUT_USD_PER_1M", "8.25")
+    override_settings = load_settings(env_path=tmp_path / "nonexistent.env")
+    assert override_settings.vertex_input_usd_per_1m == 1.50
+    assert override_settings.vertex_output_usd_per_1m == 8.25

@@ -1,13 +1,28 @@
-"""Faster-Whisper speech-to-text wrapper with CUDA/CPU toggle and RAM scrubbing."""
+"""Speech-to-text wrapper supporting Parakeet (ONNX) and Faster-Whisper with CUDA/CPU toggle."""
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
+
+
+def _is_onnx_asr_model(model_name: str) -> bool:
+    """Return True if `model_name` selects an onnx-asr model (e.g., NVIDIA Parakeet)."""
+    lowered = model_name.strip().lower()
+    return (
+        lowered.startswith("nemo-")
+        or "parakeet" in lowered
+        or "canary" in lowered
+        or lowered.startswith("gigaam-")
+    )
 
 
 def register_nvidia_venv_dlls() -> list[str]:
@@ -30,32 +45,69 @@ def register_nvidia_venv_dlls() -> list[str]:
 
 
 class SpeechToText:
-    """Offline Faster-Whisper transcription engine with instant CPU/CUDA config toggle."""
+    """Offline STT engine supporting NVIDIA Parakeet (onnx-asr) and Faster-Whisper."""
 
     def __init__(
         self,
-        model_name: str = "small.en",
+        model_name: str = "nemo-parakeet-tdt-0.6b-v2",
         device: str = "cuda",
         compute_type: str = "int8",
     ) -> None:
         if device == "cuda":
             register_nvidia_venv_dlls()
 
-        from faster_whisper import WhisperModel
-
         self.model_name = model_name
         self.device = device
         self.compute_type = compute_type
-        self._model = WhisperModel(model_name, device=device, compute_type=compute_type)
+        self._model: Any
+
+        if _is_onnx_asr_model(model_name):
+            import onnx_asr
+
+            self._backend = "onnx_asr"
+            quantization = "int8" if "int8" in compute_type.lower() else None
+            providers = (
+                ["CUDAExecutionProvider", "CPUExecutionProvider"]
+                if device == "cuda"
+                else ["CPUExecutionProvider"]
+            )
+            try:
+                self._model = onnx_asr.load_model(
+                    model_name,
+                    quantization=quantization,
+                    providers=providers,
+                )
+            except Exception as exc:
+                if device == "cuda":
+                    logger.warning(
+                        "Failed to load %s on CUDA (%s); falling back to CPUExecutionProvider",
+                        model_name,
+                        exc,
+                    )
+                    self._model = onnx_asr.load_model(
+                        model_name,
+                        quantization=quantization,
+                        providers=["CPUExecutionProvider"],
+                    )
+                else:
+                    raise
+        else:
+            from faster_whisper import WhisperModel
+
+            self._backend = "whisper"
+            self._model = WhisperModel(model_name, device=device, compute_type=compute_type)
 
     def warmup(self) -> None:
         """Run a short silent warm-up inference so first live utterance has low latency."""
         dummy = np.zeros(8000, dtype=np.float32)
         try:
-            segments, _ = self._model.transcribe(
-                dummy, language="en", vad_filter=False, beam_size=1
-            )
-            list(segments)
+            if getattr(self, "_backend", "whisper") == "onnx_asr":
+                _ = self._model.recognize(dummy, sample_rate=16000)
+            else:
+                segments, _ = self._model.transcribe(
+                    dummy, language="en", vad_filter=False, beam_size=1
+                )
+                list(segments)
         finally:
             dummy.fill(0.0)
 
@@ -69,13 +121,19 @@ class SpeechToText:
 
         t0 = time.perf_counter()
         try:
-            segments, _ = self._model.transcribe(
-                audio_f32,
-                language="en",
-                vad_filter=False,
-                beam_size=1,
-            )
-            transcript = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+            if getattr(self, "_backend", "whisper") == "onnx_asr":
+                raw = self._model.recognize(audio_f32, sample_rate=16000)
+                transcript = str(raw or "").strip()
+            else:
+                segments, _ = self._model.transcribe(
+                    audio_f32,
+                    language="en",
+                    vad_filter=False,
+                    beam_size=1,
+                )
+                transcript = " ".join(
+                    seg.text.strip() for seg in segments if seg.text.strip()
+                ).strip()
             latency_ms = (time.perf_counter() - t0) * 1000.0
             return (transcript, latency_ms)
         finally:
