@@ -2,9 +2,11 @@
 python-dotenv>=1.0.1
 faster-whisper>=1.1.0
 onnx-asr[hub]>=0.13.0
-onnxruntime-gpu>=1.32.0
+onnxruntime-gpu>=1.20.0,<1.27.0  # CUDA 12 build (matches nvidia-cublas-cu12 / nvidia-cudnn-cu12)
 nvidia-cublas-cu12
+nvidia-cuda-runtime-cu12
 nvidia-cudnn-cu12
+nvidia-cufft-cu12
 sounddevice>=0.5.0
 numpy>=1.26.0
 google-genai>=1.0.0
