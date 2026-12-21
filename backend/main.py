@@ -1308,6 +1308,13 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     settings = load_settings()
     repo = JarvisRepository(settings.db_path)
+    redacted_count = repo.redact_old_interactions(settings.transcript_retention_days)
+    if redacted_count > 0:
+        logger.info(
+            "Redacted %d interaction transcript(s) older than %d days",
+            redacted_count,
+            settings.transcript_retention_days,
+        )
 
     # Seed default 'jarvis' workspace on first run so workspace_open works out of the box
     if not repo.list_workspaces():

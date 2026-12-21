@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -130,6 +130,44 @@ class JarvisRepository:
                 (limit,),
             ).fetchall()
             return [dict(row) for row in rows]
+        finally:
+            conn.close()
+
+    def redact_old_interactions(
+        self,
+        retention_days: int = 30,
+        *,
+        now: datetime | None = None,
+    ) -> int:
+        """Redact raw_transcript and error_message in rows older than retention_days.
+
+        Does NOT delete rows so foreign-keyed cost_ledger totals remain intact.
+        """
+        if retention_days < 1:
+            raise ValueError("retention_days must be at least 1")
+        ref_now = (now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc))
+        cutoff = (ref_now - timedelta(days=retention_days)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        conn = get_connection(self.db_path)
+        try:
+            cursor = conn.execute(
+                """
+                UPDATE interactions
+                SET
+                    raw_transcript = '[redacted]',
+                    error_message = CASE
+                        WHEN error_message IS NOT NULL AND error_message != '[redacted]' THEN '[redacted]'
+                        ELSE error_message
+                    END
+                WHERE timestamp < ?
+                  AND (
+                      raw_transcript != '[redacted]'
+                      OR (error_message IS NOT NULL AND error_message != '[redacted]')
+                  )
+                """,
+                (cutoff,),
+            )
+            conn.commit()
+            return int(cursor.rowcount)
         finally:
             conn.close()
 

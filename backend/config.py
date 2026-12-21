@@ -99,6 +99,7 @@ class Settings:
     hud_ws_host: str
     hud_ws_port: int
     chirp_free_tier_chars_per_month: int = CHIRP_FREE_TIER_CHARS_PER_MONTH
+    transcript_retention_days: int = 30
 
 
 def load_settings(env_path: Path | None = None) -> Settings:
@@ -182,6 +183,10 @@ def load_settings(env_path: Path | None = None) -> Settings:
     if not (1 <= hud_ws_port <= 65535):
         raise ValueError("HUD_WS_PORT must be in [1, 65535]")
 
+    transcript_retention_days = int(os.getenv("TRANSCRIPT_RETENTION_DAYS", "30"))
+    if transcript_retention_days < 1:
+        raise ValueError("TRANSCRIPT_RETENTION_DAYS must be at least 1")
+
     return Settings(
         project_root=PROJECT_ROOT,
         db_path=db_path,
@@ -209,4 +214,5 @@ def load_settings(env_path: Path | None = None) -> Settings:
         tts_voice_name=os.getenv("TTS_VOICE_NAME", "en-GB-Chirp3-HD-Charon").strip(),
         hud_ws_host=hud_ws_host,
         hud_ws_port=hud_ws_port,
+        transcript_retention_days=transcript_retention_days,
     )

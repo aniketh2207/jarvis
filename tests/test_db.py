@@ -165,3 +165,59 @@ def test_chirp_free_tier_overage_calculation() -> None:
     expected_usd = (800 / 1_000_000.0) * 30.0
     assert usd == pytest.approx(expected_usd)
     assert inr == pytest.approx(expected_usd * 86.5)
+
+
+def test_redact_old_interactions_preserves_cost_totals(tmp_path: Path) -> None:
+    from datetime import datetime, timezone
+
+    repo = JarvisRepository(tmp_path / "jarvis_retention.db")
+    old_ts = "2026-10-01T10:00:00.000Z"
+    new_ts = "2026-12-15T10:00:00.000Z"
+
+    old_id = repo.log_interaction(
+        raw_transcript="secret old command",
+        route="vertex_ai",
+        status="error",
+        error_message="sensitive error detail",
+        timestamp=old_ts,
+    )
+    repo.log_cost(
+        service="vertex_ai",
+        model_or_voice="gemini-3.5-flash-lite",
+        interaction_id=old_id,
+        input_tokens=500,
+        output_tokens=100,
+        cost_usd=0.0004,
+        cost_inr=0.036956,
+        fx_rate_inr=92.39,
+        timestamp=old_ts,
+    )
+    new_id = repo.log_interaction(
+        raw_transcript="recent command",
+        route="local_fast_path",
+        status="ok",
+        timestamp=new_ts,
+    )
+
+    ref_now = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
+    count = repo.redact_old_interactions(30, now=ref_now)
+    assert count == 1
+
+    old_row = repo.get_interaction(old_id)
+    new_row = repo.get_interaction(new_id)
+    assert old_row is not None
+    assert old_row["raw_transcript"] == "[redacted]"
+    assert old_row["error_message"] == "[redacted]"
+    assert new_row is not None
+    assert new_row["raw_transcript"] == "recent command"
+
+    # Foreign-keyed cost_ledger rows remain completely intact
+    summary = repo.get_monthly_summary("2026-10")
+    assert summary["total_interactions"] == 1
+    assert summary["vertex_calls"] == 1
+    assert summary["total_input_tokens"] == 500
+    assert summary["total_cost_inr"] == pytest.approx(0.036956)
+
+    # Second run is idempotent
+    assert repo.redact_old_interactions(30, now=ref_now) == 0
+

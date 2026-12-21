@@ -30,6 +30,7 @@ def test_load_settings_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
         "HUD_WS_HOST",
         "HUD_WS_PORT",
         "SPEECH_START_TIMEOUT_S",
+        "TRANSCRIPT_RETENTION_DAYS",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -51,6 +52,7 @@ def test_load_settings_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
     assert settings.greeting_cooldown_s == 3600.0
     assert settings.hud_ws_host == "127.0.0.1"
     assert settings.hud_ws_port == 8765
+    assert settings.transcript_retention_days == 30
     assert settings.chirp_free_tier_chars_per_month == CHIRP_FREE_TIER_CHARS_PER_MONTH
 
 
@@ -120,6 +122,12 @@ def test_non_loopback_hud_ws_host_rejected(monkeypatch: pytest.MonkeyPatch, tmp_
         monkeypatch.setenv("HUD_WS_HOST", good_host)
         settings = load_settings(env_path=tmp_path / "nonexistent.env")
         assert settings.hud_ws_host == good_host
+
+
+def test_transcript_retention_days_validation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("TRANSCRIPT_RETENTION_DAYS", "0")
+    with pytest.raises(ValueError, match="TRANSCRIPT_RETENTION_DAYS"):
+        load_settings(env_path=tmp_path / "nonexistent.env")
 
 
 def test_wake_word_session_default_speech_start_timeout() -> None:
