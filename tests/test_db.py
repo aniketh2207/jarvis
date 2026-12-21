@@ -221,3 +221,47 @@ def test_redact_old_interactions_preserves_cost_totals(tmp_path: Path) -> None:
     # Second run is idempotent
     assert repo.redact_old_interactions(30, now=ref_now) == 0
 
+
+def test_daily_cap_counts_local_calendar_day_at_midnight_boundary(tmp_path: Path) -> None:
+    from datetime import timedelta, timezone
+
+    ist = timezone(timedelta(hours=5, minutes=30))
+    repo = JarvisRepository(tmp_path / "jarvis_tz.db")
+
+    # 2026-12-12 23:59:59 IST == 2026-12-12T18:29:59.000Z
+    repo.log_cost(
+        service="vertex_ai",
+        model_or_voice="gemini-3.5-flash-lite",
+        timestamp="2026-12-12T18:29:59.000Z",
+    )
+    # 2026-12-13 00:00:00 IST == 2026-12-12T18:30:00.000Z
+    repo.log_cost(
+        service="vertex_ai",
+        model_or_voice="gemini-3.5-flash-lite",
+        timestamp="2026-12-12T18:30:00.000Z",
+    )
+    # 2026-12-13 05:29:59 IST == 2026-12-12T23:59:59.000Z
+    repo.log_cost(
+        service="vertex_ai",
+        model_or_voice="gemini-3.5-flash-lite",
+        timestamp="2026-12-12T23:59:59.000Z",
+    )
+    # 2026-12-13 23:59:59 IST == 2026-12-13T18:29:59.000Z
+    repo.log_cost(
+        service="vertex_ai",
+        model_or_voice="gemini-3.5-flash-lite",
+        timestamp="2026-12-13T18:29:59.000Z",
+    )
+    # 2026-12-14 00:00:00 IST == 2026-12-13T18:30:00.000Z
+    repo.log_cost(
+        service="vertex_ai",
+        model_or_voice="gemini-3.5-flash-lite",
+        timestamp="2026-12-13T18:30:00.000Z",
+    )
+
+    assert repo.get_daily_vertex_call_count(local_date="2026-12-12", tz=ist) == 1
+    assert repo.get_daily_vertex_call_count(local_date="2026-12-13", tz=ist) == 3
+    assert repo.get_daily_vertex_call_count(local_date="2026-12-14", tz=ist) == 1
+
+    # Explicit UTC query still works when requested
+    assert repo.get_daily_vertex_call_count(utc_date="2026-12-12") == 3

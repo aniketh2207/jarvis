@@ -19,7 +19,7 @@ class DailyCircuitBreaker:
         self.daily_cap = daily_cap
 
     def current_usage(self) -> int:
-        """Return today's UTC count of Vertex AI calls."""
+        """Return today's local-calendar-day count of Vertex AI calls."""
         return self.repository.get_daily_vertex_call_count()
 
     def remaining(self) -> int:
@@ -32,6 +32,6 @@ class DailyCircuitBreaker:
         if used_today >= self.daily_cap:
             raise DailyCapExceededError(
                 f"Daily Vertex AI cap reached ({used_today}/{self.daily_cap} calls today). "
-                "Increase VERTEX_DAILY_CAP in .env or wait until tomorrow UTC."
+                "Increase VERTEX_DAILY_CAP in .env or wait until tomorrow."
             )
         return (used_today, self.daily_cap)

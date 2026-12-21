@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +30,28 @@ def _utc_day_bounds(utc_date: str) -> tuple[str, str]:
     return (
         dt.strftime("%Y-%m-%dT00:00:00.000Z"),
         end_dt.strftime("%Y-%m-%dT00:00:00.000Z"),
+    )
+
+
+def _local_day_bounds_utc(
+    local_date: str | None = None,
+    *,
+    tz: tzinfo | None = None,
+    now: datetime | None = None,
+) -> tuple[str, str]:
+    """Return half-open UTC ISO-8601 bounds [start, end) for a local calendar day."""
+    local_tz = tz or datetime.now().astimezone().tzinfo or timezone.utc
+    if local_date is not None:
+        base_local = datetime.strptime(local_date, "%Y-%m-%d").replace(tzinfo=local_tz)
+    else:
+        current = now.astimezone(local_tz) if now is not None else datetime.now(local_tz)
+        base_local = datetime(current.year, current.month, current.day, tzinfo=local_tz)
+    end_local = base_local + timedelta(days=1)
+    start_utc = base_local.astimezone(timezone.utc)
+    end_utc = end_local.astimezone(timezone.utc)
+    return (
+        start_utc.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+        end_utc.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
     )
 
 
@@ -339,10 +361,23 @@ class JarvisRepository:
         finally:
             conn.close()
 
-    def get_daily_vertex_call_count(self, utc_date: str | None = None) -> int:
-        """Count Vertex AI calls logged for a given UTC date (YYYY-MM-DD) using an indexed range."""
-        target_date = utc_date or _current_utc_date()
-        start_ts, end_ts = _utc_day_bounds(target_date)
+    def get_daily_vertex_call_count(
+        self,
+        utc_date: str | None = None,
+        *,
+        local_date: str | None = None,
+        tz: tzinfo | None = None,
+        now: datetime | None = None,
+    ) -> int:
+        """Count Vertex AI calls for today's local calendar day (or explicit UTC/local date).
+
+        Timestamps remain stored in UTC; local calendar boundaries are converted to UTC
+        half-open ranges so indexed lookups stay fast.
+        """
+        if utc_date is not None:
+            start_ts, end_ts = _utc_day_bounds(utc_date)
+        else:
+            start_ts, end_ts = _local_day_bounds_utc(local_date, tz=tz, now=now)
         conn = get_connection(self.db_path)
         try:
             row = conn.execute(
@@ -445,11 +480,16 @@ class JarvisRepository:
         chirp_free_tier_limit: int = CHIRP_FREE_TIER_CHARS_PER_MONTH,
         year_month: str | None = None,
         utc_date: str | None = None,
+        local_date: str | None = None,
+        tz: tzinfo | None = None,
+        now: datetime | None = None,
     ) -> tuple[dict[str, Any], int]:
         """Fetch (monthly_summary, daily_vertex_calls) using a single SQLite connection."""
         target_month = year_month or _current_utc_year_month()
-        target_date = utc_date or _current_utc_date()
-        day_start, day_end = _utc_day_bounds(target_date)
+        if utc_date is not None:
+            day_start, day_end = _utc_day_bounds(utc_date)
+        else:
+            day_start, day_end = _local_day_bounds_utc(local_date, tz=tz, now=now)
         conn = get_connection(self.db_path)
         try:
             summary = self._build_monthly_summary_from_conn(conn, target_month, chirp_free_tier_limit)
