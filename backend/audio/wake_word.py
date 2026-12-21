@@ -147,7 +147,7 @@ class WakeWordSession:
         sensitivity: float = 0.5,
         vad_silence_timeout_s: float = 1.3,
         max_utterance_seconds: float = 15.0,
-        speech_start_timeout_s: float = 1.1,
+        speech_start_timeout_s: float = 2.5,
     ) -> None:
         from openwakeword.vad import VAD
 

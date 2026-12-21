@@ -121,7 +121,7 @@ def load_settings(env_path: Path | None = None) -> Settings:
     vad_silence_timeout_s = float(os.getenv("VAD_SILENCE_TIMEOUT_S", "1.3"))
     if vad_silence_timeout_s <= 0:
         raise ValueError("VAD_SILENCE_TIMEOUT_S must be positive")
-    speech_start_timeout_s = float(os.getenv("SPEECH_START_TIMEOUT_S", "1.1"))
+    speech_start_timeout_s = float(os.getenv("SPEECH_START_TIMEOUT_S", "2.5"))
     if speech_start_timeout_s <= 0:
         raise ValueError("SPEECH_START_TIMEOUT_S must be positive")
     max_utterance_seconds = float(os.getenv("MAX_UTTERANCE_SECONDS", "15.0"))

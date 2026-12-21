@@ -27,6 +27,7 @@ def test_load_settings_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
         "VERTEX_OUTPUT_USD_PER_1M",
         "VERTEX_CACHED_USD_PER_1M",
         "TTS_VOICE_NAME",
+        "SPEECH_START_TIMEOUT_S",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -43,7 +44,7 @@ def test_load_settings_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
     assert settings.vertex_input_usd_per_1m == 0.30
     assert settings.vertex_output_usd_per_1m == 2.50
     assert settings.vertex_cached_usd_per_1m == 0.03
-    assert settings.speech_start_timeout_s == 1.1
+    assert settings.speech_start_timeout_s == 2.5
     assert settings.follow_up_window_s == 5.0
     assert settings.greeting_cooldown_s == 3600.0
     assert settings.hud_ws_host == "127.0.0.1"
@@ -105,3 +106,11 @@ def test_model_rate_card_and_env_override(monkeypatch: pytest.MonkeyPatch, tmp_p
     override_settings = load_settings(env_path=tmp_path / "nonexistent.env")
     assert override_settings.vertex_input_usd_per_1m == 1.50
     assert override_settings.vertex_output_usd_per_1m == 8.25
+
+
+def test_wake_word_session_default_speech_start_timeout() -> None:
+    import inspect
+    from backend.audio.wake_word import WakeWordSession
+
+    sig = inspect.signature(WakeWordSession.__init__)
+    assert sig.parameters["speech_start_timeout_s"].default == 2.5
