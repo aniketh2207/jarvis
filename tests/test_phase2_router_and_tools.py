@@ -674,6 +674,33 @@ def test_model_created_confirmation_uses_short_question_and_silence_cancels(
     assert gate.get_active() is None
 
 
+def test_brightness_multi_monitor_steps_independently(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _FakeSBCError(Exception):
+        pass
+
+    set_calls: list[tuple[int, object]] = []
+    fake_sbc = SimpleNamespace(
+        ScreenBrightnessError=_FakeSBCError,
+        list_monitors=lambda: ["Built-in", "External"],
+        get_brightness=lambda display=None: [20, 95],
+        set_brightness=lambda val, display=None: set_calls.append((val, display)),
+    )
+    monkeypatch.setitem(__import__("sys").modules, "screen_brightness_control", fake_sbc)
+
+    inc = control_brightness("increase", level=10)
+    assert inc["status"] == "ok"
+    assert set_calls == [(30, 0), (100, 1)]
+    assert inc["data"]["previous_levels"] == [20, 95]
+    assert inc["data"]["new_levels"] == [30, 100]
+
+    set_calls.clear()
+    dec = control_brightness("decrease", level=30)
+    assert dec["status"] == "ok"
+    assert set_calls == [(0, 0), (65, 1)]
+    assert dec["data"]["new_levels"] == [0, 65]
+
+
+
 def test_media_play_and_pause_check_playback_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

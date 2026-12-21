@@ -83,20 +83,92 @@ def control_brightness(
                     {"requested_level": level},
                 )
             target = int(level)
-        else:
-            delta = abs(int(level if level is not None else step))
-            if delta == 0:
-                delta = step
-            target = min(100, current + delta) if op == "increase" else max(0, current - delta)
+            sbc.set_brightness(target, display=display)
+            return make_result(
+                "ok",
+                "brightness_set",
+                f"Brightness set to {target} percent, sir.",
+                {
+                    "previous_percent": current,
+                    "brightness_percent": target,
+                    "monitors": monitors,
+                },
+            )
 
-        sbc.set_brightness(target, display=display)
+        delta = abs(int(level if level is not None else step))
+        if delta == 0:
+            delta = step
+
+        # Single targeted display or single-monitor system
+        if display is not None or len(current_values) == 1:
+            target = min(100, current + delta) if op == "increase" else max(0, current - delta)
+            sbc.set_brightness(target, display=display)
+            return make_result(
+                "ok",
+                f"brightness_{op}",
+                f"Brightness set to {target} percent, sir.",
+                {
+                    "previous_percent": current,
+                    "brightness_percent": target,
+                    "monitors": monitors,
+                },
+            )
+
+        # Multi-monitor increase/decrease: step each monitor from its own current level
+        new_levels: list[int | None] = []
+        previous_levels: list[int | None] = []
+        failed_displays: list[dict[str, Any]] = []
+        for idx, raw_val in enumerate(current_values):
+            label = monitors[idx] if idx < len(monitors) else f"display {idx}"
+            if raw_val is None:
+                previous_levels.append(None)
+                new_levels.append(None)
+                failed_displays.append({"display": idx, "monitor": label, "reason": "no current level reported"})
+                continue
+            prev_val = int(raw_val)
+            previous_levels.append(prev_val)
+            target_val = min(100, prev_val + delta) if op == "increase" else max(0, prev_val - delta)
+            try:
+                sbc.set_brightness(target_val, display=idx)
+                new_levels.append(target_val)
+            except Exception as mon_exc:
+                new_levels.append(None)
+                failed_displays.append({"display": idx, "monitor": label, "reason": str(mon_exc)})
+
+        if failed_displays and all(lvl is None for lvl in new_levels):
+            return make_result(
+                "unsupported",
+                f"brightness_{op}",
+                "Could not adjust brightness on any display; DDC/CI may be blocked.",
+                {
+                    "previous_levels": previous_levels,
+                    "monitors": monitors,
+                    "failed_displays": failed_displays,
+                },
+            )
+        if failed_displays:
+            return make_result(
+                "unsupported",
+                f"brightness_{op}",
+                f"Adjusted brightness partially; {len(failed_displays)} display(s) failed.",
+                {
+                    "previous_levels": previous_levels,
+                    "new_levels": new_levels,
+                    "monitors": monitors,
+                    "failed_displays": failed_displays,
+                },
+            )
+
+        summary = ", ".join(f"{lvl}%" for lvl in new_levels)
         return make_result(
             "ok",
             f"brightness_{op}",
-            f"Brightness set to {target} percent, sir.",
+            f"Brightness adjusted to {summary}, sir.",
             {
-                "previous_percent": current,
-                "brightness_percent": target,
+                "previous_percent": previous_levels[0],
+                "brightness_percent": new_levels[0],
+                "previous_levels": previous_levels,
+                "new_levels": new_levels,
                 "monitors": monitors,
             },
         )
