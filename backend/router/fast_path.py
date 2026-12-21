@@ -11,33 +11,25 @@ from backend.db.repository import JarvisRepository
 from backend.router.normalizer import is_compound_command, normalize_transcript
 from backend.system_tools.apps import manage_app, resolve_app_spec
 from backend.system_tools.brightness import control_brightness
-from backend.system_tools.contracts import ConfirmationGate, make_result
+from backend.system_tools.contracts import ConfirmationGate, PendingConfirmation, make_result
 from backend.system_tools.media_focus import control_media_focus
 from backend.system_tools.performance import get_performance_status
 from backend.system_tools.volume import control_volume
 from backend.system_tools.workspace import open_workspace
 
+CONFIRMATION_TIMEOUT_S = 8.0
+
 _CONFIRM_WORDS = frozenset({
     "yes",
     "yeah",
     "yep",
-    "yup",
     "ok",
     "okay",
+    "sure",
     "confirm",
-    "confirmed",
-    "conform",  # common STT mishear of "confirm"
-    "i confirm",
-    "approved",
-    "proceed",
     "do it",
     "go ahead",
-    "yes do it",
-    "yes confirm",
-    "yes please",
-    "lock it",
     "close it",
-    "sure",
 })
 
 _REJECT_WORDS = frozenset({
@@ -53,8 +45,43 @@ _REJECT_WORDS = frozenset({
     "do not",
 })
 
-_CONFIRM_PREFIXES = ("confirm ", "conform ", "i confirm ", "yes confirm ", "yes i confirm ", "yes please ")
 _NEGATION_TOKENS = frozenset({"no", "not", "dont", "cancel", "abort", "stop", "wait", "never", "nope"})
+
+_SHORT_APP_NAMES: dict[str, str] = {
+    "vscode": "VS Code",
+    "vs code": "VS Code",
+    "visual studio code": "VS Code",
+    "code": "VS Code",
+    "cursor": "Cursor",
+    "chrome": "Chrome",
+    "google chrome": "Chrome",
+    "edge": "Edge",
+    "microsoft edge": "Edge",
+    "ms edge": "Edge",
+    "notepad": "Notepad",
+    "calculator": "Calculator",
+    "calc": "Calculator",
+    "explorer": "File Explorer",
+    "file explorer": "File Explorer",
+    "terminal": "Windows Terminal",
+    "windows terminal": "Windows Terminal",
+    "task_manager": "Task Manager",
+    "task manager": "Task Manager",
+}
+
+
+def format_confirmation_question(pending: PendingConfirmation) -> str:
+    """Return a concise yes/no spoken question for a pending confirmation."""
+    if pending.action == "app_close":
+        raw_app = str(pending.kwargs.get("app_name", "")).strip().lower()
+        label = _SHORT_APP_NAMES.get(raw_app, raw_app.replace("_", " ").title() or "the app")
+        return f"Close {label}? Yes or no."
+    if pending.action == "lock_screen":
+        return "Lock the screen? Yes or no."
+    msg = pending.prompt_message.strip()
+    if msg.lower().endswith("yes or no."):
+        return msg
+    return f"{msg} Yes or no."
 
 
 @dataclass(frozen=True)
@@ -77,21 +104,68 @@ class FastPathRouter:
     ) -> None:
         self.repository = repository
         self.confirmation_gate = confirmation_gate
+        self._reprompted_pending: PendingConfirmation | None = None
 
-    def _execute_confirmed_pending(self, normalized: str) -> FastPathMatch | None:
+    def cancel_pending(self, reason: str = "cancelled") -> PendingConfirmation | None:
+        """Cancel any active pending confirmation and reset the unclear-reply counter."""
+        pending = self.confirmation_gate.pop_active()
+        self._reprompted_pending = None
+        return pending
+
+    def _register_pending_if_needed(self, tool_name: str, result: dict[str, Any]) -> dict[str, Any]:
+        """Register the Python confirmation gate and shorten the spoken prompt if needed."""
+        if result.get("status") != "needs_confirmation":
+            return result
+        action = str(result.get("action", tool_name))
+        pending: PendingConfirmation | None = None
+        if action == "lock_screen":
+            pending = self.confirmation_gate.set_pending(
+                tool_name="media_focus",
+                action="lock_screen",
+                kwargs={"action": "lock_screen"},
+                prompt_message=result["message"],
+            )
+        elif action == "app_close":
+            pending = self.confirmation_gate.set_pending(
+                tool_name="apps",
+                action="app_close",
+                kwargs={
+                    "operation": "close",
+                    "app_name": str(result.get("data", {}).get("app", "")),
+                },
+                prompt_message=result["message"],
+            )
+        if pending is not None:
+            self._reprompted_pending = None
+            updated = dict(result)
+            updated["message"] = format_confirmation_question(pending)
+            return updated
+        return result
+
+    def _handle_pending_confirmation(self, normalized: str) -> tuple[bool, FastPathMatch | None]:
+        """Resolve a pending confirmation strictly on the immediately following reply.
+
+        Returns `(handled, match)`. When `handled` is False and a pending confirmation
+        existed, it has already been cancelled so the caller handles the new utterance
+        normally without leaving the old confirmation alive.
+        """
         pending = self.confirmation_gate.get_active()
         if pending is None:
-            return None
+            self._reprompted_pending = None
+            return (False, None)
+
+        if self._reprompted_pending is not None and self._reprompted_pending is not pending:
+            self._reprompted_pending = None
 
         t0 = time.perf_counter()
-        words = set(normalized.split())
-        has_negation = bool(words & _NEGATION_TOKENS)
-        is_confirm = normalized in _CONFIRM_WORDS or (
-            not has_negation
-            and any(normalized.startswith(prefix) for prefix in _CONFIRM_PREFIXES)
+
+        # 1. Explicit yes word (narrow allowlist; "close it" only applies to app_close)
+        is_confirm = normalized in _CONFIRM_WORDS and (
+            normalized != "close it" or pending.action == "app_close"
         )
         if is_confirm:
             self.confirmation_gate.pop_active()
+            self._reprompted_pending = None
             if pending.tool_name == "media_focus":
                 res = control_media_focus(
                     pending.kwargs["action"],
@@ -109,37 +183,147 @@ class FastPathRouter:
                     pending.action,
                     f"Unsupported pending confirmation tool '{pending.tool_name}'.",
                 )
-            return FastPathMatch(
-                tool_name=pending.action,
-                result=res,
-                latency_ms=(time.perf_counter() - t0) * 1000.0,
+            return (
+                True,
+                FastPathMatch(
+                    tool_name=pending.action,
+                    result=res,
+                    latency_ms=(time.perf_counter() - t0) * 1000.0,
+                ),
             )
 
+        # 2. Explicit no / cancel word
         if normalized in _REJECT_WORDS:
             self.confirmation_gate.pop_active()
-            return FastPathMatch(
+            self._reprompted_pending = None
+            return (
+                True,
+                FastPathMatch(
+                    tool_name="confirmation_cancelled",
+                    result=make_result(
+                        "ok",
+                        "confirmation_cancelled",
+                        "Cancelled, sir.",
+                        {"cancelled_action": pending.action, "reason": "rejected"},
+                    ),
+                    latency_ms=(time.perf_counter() - t0) * 1000.0,
+                ),
+            )
+
+        # 3. Another recognised fast-path command cancels pending and executes that command
+        if perf_pair := self._match_performance_pair(normalized):
+            self.confirmation_gate.pop_active()
+            self._reprompted_pending = None
+            return (
+                True,
+                FastPathMatch(
+                    tool_name="performance",
+                    result=perf_pair,
+                    latency_ms=(time.perf_counter() - t0) * 1000.0,
+                ),
+            )
+
+        if not is_compound_command(normalized):
+            other_match = self._match_single_intent(normalized)
+            if other_match is not None:
+                self.confirmation_gate.pop_active()
+                self._reprompted_pending = None
+                tool_name, result = other_match
+                result = self._register_pending_if_needed(tool_name, result)
+                return (
+                    True,
+                    FastPathMatch(
+                        tool_name=tool_name,
+                        result=result,
+                        latency_ms=(time.perf_counter() - t0) * 1000.0,
+                    ),
+                )
+
+        # 4. Longer sentence (>= 3 words) cancels pending and is handled normally
+        words = normalized.split()
+        if len(words) >= 3:
+            self.confirmation_gate.pop_active()
+            self._reprompted_pending = None
+            word_set = set(words)
+            if (word_set & _NEGATION_TOKENS) and (
+                "confirm" in word_set or "close" in word_set or "lock" in word_set
+            ):
+                return (
+                    True,
+                    FastPathMatch(
+                        tool_name="confirmation_cancelled",
+                        result=make_result(
+                            "ok",
+                            "confirmation_cancelled",
+                            "Cancelled, sir.",
+                            {"cancelled_action": pending.action, "reason": "rejected"},
+                        ),
+                        latency_ms=(time.perf_counter() - t0) * 1000.0,
+                    ),
+                )
+            return (False, None)
+
+        # 5. Unclear 1-2 word reply: ask once more, then cancel
+        if self._reprompted_pending is not pending:
+            self._reprompted_pending = pending
+            question = format_confirmation_question(pending)
+            return (
+                True,
+                FastPathMatch(
+                    tool_name="confirmation_reprompt",
+                    result=make_result(
+                        "needs_confirmation",
+                        pending.action,
+                        f"Sorry, I didn't catch that. {question}",
+                        {
+                            "requires_confirmation": True,
+                            "reprompt": True,
+                            "pending_action": pending.action,
+                        },
+                    ),
+                    latency_ms=(time.perf_counter() - t0) * 1000.0,
+                ),
+            )
+
+        self.confirmation_gate.pop_active()
+        self._reprompted_pending = None
+        return (
+            True,
+            FastPathMatch(
                 tool_name="confirmation_cancelled",
                 result=make_result(
                     "ok",
                     "confirmation_cancelled",
-                    "Cancelled the pending action, sir.",
-                    {"cancelled_action": pending.action},
+                    "Cancelled, sir.",
+                    {"cancelled_action": pending.action, "reason": "unclear_reply"},
                 ),
                 latency_ms=(time.perf_counter() - t0) * 1000.0,
-            )
-
-        return None
+            ),
+        )
 
     def route(self, raw_transcript: str) -> FastPathMatch | None:
         """Attempt deterministic local routing; return None to fall through to Vertex AI."""
         t0 = time.perf_counter()
         normalized = normalize_transcript(raw_transcript)
         if not normalized:
+            pending = self.confirmation_gate.get_active()
+            if pending is not None:
+                self.cancel_pending(reason="silence")
+                return FastPathMatch(
+                    tool_name="confirmation_cancelled",
+                    result=make_result(
+                        "ok",
+                        "confirmation_cancelled",
+                        "Cancelled, sir.",
+                        {"cancelled_action": pending.action, "reason": "silence"},
+                    ),
+                    latency_ms=(time.perf_counter() - t0) * 1000.0,
+                )
             return None
 
-        # Check active confirmation gate first (strict yes/no/cancel)
-        pending_res = self._execute_confirmed_pending(normalized)
-        if pending_res is not None:
+        # Check active confirmation gate first (applies strictly to the direct reply)
+        handled, pending_res = self._handle_pending_confirmation(normalized)
+        if handled:
             return pending_res
 
         # Allow single-tool read-only performance metric pairs locally (₹0, <50 ms)
@@ -159,26 +343,7 @@ class FastPathRouter:
             return None
 
         tool_name, result = match_result
-        # Register Python confirmation gate if tool requires explicit confirmation
-        if result.get("status") == "needs_confirmation":
-            action = str(result.get("action", tool_name))
-            if action == "lock_screen":
-                self.confirmation_gate.set_pending(
-                    tool_name="media_focus",
-                    action="lock_screen",
-                    kwargs={"action": "lock_screen"},
-                    prompt_message=result["message"],
-                )
-            elif action == "app_close":
-                self.confirmation_gate.set_pending(
-                    tool_name="apps",
-                    action="app_close",
-                    kwargs={
-                        "operation": "close",
-                        "app_name": str(result.get("data", {}).get("app", "")),
-                    },
-                    prompt_message=result["message"],
-                )
+        result = self._register_pending_if_needed(tool_name, result)
 
         return FastPathMatch(
             tool_name=tool_name,

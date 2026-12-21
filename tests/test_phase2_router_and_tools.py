@@ -493,7 +493,7 @@ def test_read_database_tool_is_allowlisted_read_only(tmp_path: Path) -> None:
     assert bad_q["status"] == "error"
 
 
-def test_confirmation_gate_accepts_natural_confirm_and_rejects_negation(
+def test_confirmation_gate_direct_reply_only_and_strict_words(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -503,36 +503,173 @@ def test_confirmation_gate_accepts_natural_confirm_and_rejects_negation(
     gate = ConfirmationGate()
     router = FastPathRouter(repository=repo, confirmation_gate=gate)
 
+    closed_calls: list[bool] = []
     monkeypatch.setattr(
         fp_mod,
         "manage_app",
-        lambda op, app, _python_confirmed=False: {
+        lambda op, app, _python_confirmed=False: (
+            closed_calls.append(_python_confirmed) if _python_confirmed else None
+        ) or {
             "status": "ok" if _python_confirmed else "needs_confirmation",
             "action": f"app_{op}",
             "message": f"confirmed={_python_confirmed}",
             "data": {"app": app},
         },
     )
+    monkeypatch.setattr(
+        fp_mod,
+        "control_volume",
+        lambda op, level=None: {"status": "ok", "action": f"volume_{op}", "message": f"vol {op}", "data": {}},
+    )
 
-    for utterance in ("conform.", "I confirm, close VS Code.", "Yes, confirm close it."):
+    # 1. Exact short question + direct "yeah" executes
+    ask = router.route("close vs code")
+    assert ask is not None
+    assert ask.result["status"] == "needs_confirmation"
+    assert ask.result["message"] == "Close VS Code? Yes or no."
+    res_yes = router.route("yeah")
+    assert res_yes is not None and res_yes.result["status"] == "ok"
+    assert closed_calls == [True]
+    assert gate.get_active() is None
+
+    # 2. All 10 approved confirm words work for app_close
+    closed_calls.clear()
+    for word in ("yes", "yeah", "yep", "ok", "okay", "sure", "confirm", "do it", "go ahead", "close it"):
         gate.set_pending(
             tool_name="apps",
             action="app_close",
             kwargs={"operation": "close", "app_name": "vscode"},
-            prompt_message="confirm?",
+            prompt_message="Close VS Code? Yes or no.",
         )
-        m = router.route(utterance)
-        assert m is not None, utterance
-        assert m.result["status"] == "ok", utterance
+        m = router.route(word)
+        assert m is not None and m.result["status"] == "ok", word
         assert gate.get_active() is None
+    assert len(closed_calls) == 10
 
-    # A confirm prefix paired with negation must NOT execute the destructive action
-    gate.set_pending(
-        tool_name="apps",
-        action="app_close",
-        kwargs={"operation": "close", "app_name": "vscode"},
-        prompt_message="confirm?",
-    )
-    m_neg = router.route("Confirm do not close it")
-    assert m_neg is None
+    # 3. Unrelated fast-path command cancels pending; later "okay" does NOTHING
+    closed_calls.clear()
+    router.route("close vs code")
     assert gate.get_active() is not None
+    vol = router.route("mute")
+    assert vol is not None and vol.tool_name == "volume"
+    assert gate.get_active() is None
+    stray_ok = router.route("okay")
+    assert stray_ok is None
+    assert closed_calls == []
+
+    # 4. Longer unrelated sentence cancels pending; later "okay" does NOTHING
+    router.route("close vs code")
+    assert gate.get_active() is not None
+    unrelated = router.route("what is the weather outside today")
+    assert unrelated is None
+    assert gate.get_active() is None
+    assert router.route("okay") is None
+    assert closed_calls == []
+
+    # 5. Negated confirm phrase cancels immediately
+    router.route("close vs code")
+    m_neg = router.route("Confirm do not close it")
+    assert m_neg is not None and m_neg.result["action"] == "confirmation_cancelled"
+    assert gate.get_active() is None
+    assert closed_calls == []
+
+    # 6. Two unclear 1-2 word replies: first asks once more, second cancels
+    router.route("close vs code")
+    r1 = router.route("maybe")
+    assert r1 is not None and r1.result["status"] == "needs_confirmation"
+    assert "Close VS Code? Yes or no." in r1.result["message"]
+    assert gate.get_active() is not None
+    r2 = router.route("uh huh")
+    assert r2 is not None and r2.result["action"] == "confirmation_cancelled"
+    assert gate.get_active() is None
+    assert closed_calls == []
+
+    # 7. Silence / empty string cancels immediately
+    router.route("close vs code")
+    r_sil = router.route("")
+    assert r_sil is not None and r_sil.result["action"] == "confirmation_cancelled"
+    assert gate.get_active() is None
+    assert closed_calls == []
+
+    # 8. "close it" must NOT confirm lock_screen
+    gate.set_pending(
+        tool_name="media_focus",
+        action="lock_screen",
+        kwargs={"action": "lock_screen"},
+        prompt_message="Lock the screen? Yes or no.",
+    )
+    wrong_word = router.route("close it")
+    assert wrong_word is not None and wrong_word.tool_name == "confirmation_reprompt"
+    assert "Lock the screen? Yes or no." in wrong_word.result["message"]
+    assert gate.get_active() is not None
+
+
+def test_model_created_confirmation_uses_short_question_and_silence_cancels(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.main import process_transcript
+
+    repo = JarvisRepository(tmp_path / "jarvis_model_confirm.db")
+    gate = ConfirmationGate()
+    router = FastPathRouter(repository=repo, confirmation_gate=gate)
+    executor = ToolExecutor(repository=repo, confirmation_gate=gate)
+
+    class _ModelCloseModelsAPI:
+        def generate_content(self, *, model, contents, config):
+            usage = SimpleNamespace(
+                prompt_token_count=20,
+                candidates_token_count=10,
+                thoughts_token_count=0,
+                cached_content_token_count=0,
+            )
+            if not getattr(self, "_called", False):
+                self._called = True
+                fc = SimpleNamespace(name="manage_app", args={"operation": "close", "app_name": "vscode"})
+                return SimpleNamespace(text=None, function_calls=[fc], candidates=[], usage_metadata=usage)
+            return SimpleNamespace(
+                text="I would need your permission to close Visual Studio Code, sir.",
+                function_calls=[],
+                candidates=[],
+                usage_metadata=usage,
+            )
+
+    brain = VertexBrainClient(
+        repository=repo,
+        circuit_breaker=DailyCircuitBreaker(repo, daily_cap=20),
+        model="gemini-3.5-flash-lite",
+        tool_executor=executor,
+        client=SimpleNamespace(models=_ModelCloseModelsAPI()),
+    )
+
+    spoken: list[str] = []
+
+    class _FakeTTS:
+        free_tier_limit = 1_000_000
+
+        def speak(self, text, interaction_id=None, mic_stream=None, on_level=None):
+            spoken.append(text)
+            return SimpleNamespace(
+                chars_used=len(text),
+                free_tier_remaining=1_000_000 - len(text),
+                cost_inr=0.0,
+                first_audio_ms=10.0,
+            )
+
+    process_transcript(
+        transcript="could you please shut down my code editor now",
+        stt_ms=50.0,
+        wake_label="test",
+        repo=repo,
+        brain=brain,
+        tts=_FakeTTS(),  # type: ignore[arg-type]
+        fast_path=router,
+    )
+    assert spoken == ["Close VS Code? Yes or no."]
+    assert gate.get_active() is not None
+
+    # Silence cancels it
+    cancel = router.route("")
+    assert cancel is not None and cancel.result["action"] == "confirmation_cancelled"
+    assert gate.get_active() is None
+

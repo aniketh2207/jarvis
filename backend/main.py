@@ -29,7 +29,11 @@ from backend.brain.vertex_client import VertexBrainClient, local_salutation  # n
 from backend.config import Settings, load_settings  # noqa: E402
 from backend.daemon import HudEventBroadcaster, create_daemon_app  # noqa: E402
 from backend.db.repository import JarvisRepository  # noqa: E402
-from backend.router.fast_path import FastPathRouter  # noqa: E402
+from backend.router.fast_path import (  # noqa: E402
+    CONFIRMATION_TIMEOUT_S,
+    FastPathRouter,
+    format_confirmation_question,
+)
 from backend.system_tools.contracts import ConfirmationGate  # noqa: E402
 
 
@@ -207,7 +211,25 @@ def process_transcript(
             )
             return
 
+        # If a longer non-fast-path reply cancelled a pending confirmation, still honor local dismissals
+        if confirmation_active:
+            skip_after, reason_after = is_dismissal_or_noise(transcript)
+            if skip_after and reason_after == "dismissal":
+                handle_dismissal(
+                    transcript=transcript,
+                    stt_ms=stt_ms,
+                    wake_label=wake_label,
+                    repo=repo,
+                    tts=tts,
+                    mic_stream=mic_stream,
+                    hud=hud,
+                )
+                return
+
     # Tier 2: Vertex AI Smart Path
+    prev_pending = (
+        fast_path.confirmation_gate.get_active() if fast_path is not None else None
+    )
     route = "vertex_ai"
     interaction_id = repo.log_interaction(
         raw_transcript=transcript,
@@ -223,14 +245,23 @@ def process_transcript(
             interaction_id=interaction_id,
             include_salutation=include_salutation,
         )
+        spoken_text = brain_resp.text
+        final_status = brain_resp.final_status
+        new_pending = (
+            fast_path.confirmation_gate.get_active() if fast_path is not None else None
+        )
+        if new_pending is not None and new_pending is not prev_pending:
+            spoken_text = format_confirmation_question(new_pending)
+            final_status = "needs_confirmation"
+
         _emit_state(
             hud,
-            "error" if brain_resp.final_status in ("error", "unsupported") else "speaking",
-            brain_resp.text,
+            "error" if final_status in ("error", "unsupported") else "speaking",
+            spoken_text,
         )
         tts_res = _speak_with_hud(
             tts,
-            brain_resp.text,
+            spoken_text,
             interaction_id=interaction_id,
             mic_stream=mic_stream,
             hud=hud,
@@ -241,7 +272,7 @@ def process_transcript(
 
         repo.update_interaction(
             interaction_id,
-            status=brain_resp.final_status,
+            status=final_status,
             tool_name=tools_label,
             error_message=brain_resp.error_message,
             latency_ms=round(response_latency_ms, 2),
@@ -249,9 +280,9 @@ def process_transcript(
 
         _emit_toast(
             hud,
-            status=brain_resp.final_status,
+            status=final_status,
             title=tools_label or "Jarvis",
-            message=brain_resp.text,
+            message=spoken_text,
             transcript=transcript,
             route=route,
             cost_inr=total_cost_inr,
@@ -264,7 +295,7 @@ def process_transcript(
             f"[WAKE: {wake_label}] -> "
             f"[TRANSCRIPT: {transcript!r}] -> "
             f"[ROUTE: {route_tag}] -> "
-            f"[RESPONSE: {brain_resp.text!r}] -> "
+            f"[RESPONSE: {spoken_text!r}] -> "
             f"[LATENCY {response_latency_ms:.0f} ms "
             f"(stt={stt_ms:.0f}ms, brain={brain_resp.latency_ms:.0f}ms, "
             f"tts_first_audio={tts_res.first_audio_ms:.0f}ms)] -> "
@@ -821,29 +852,69 @@ def run_voice_loop(
                     )
                     cooldown.mark_used()
 
-                # Multi-turn follow-up window (₹0 while silent; exits on timeout/dismissal/noise)
-                while settings.follow_up_window_s > 0 and (max_turns <= 0 or turns < max_turns):
-                    if stop_fn is not None and stop_fn():
+                # Multi-turn follow-up window (up to 8s for pending confirmation; ₹0 while silent)
+                while max_turns <= 0 or turns < max_turns:
+                    awaiting_confirm = (
+                        fast_path is not None
+                        and fast_path.confirmation_gate.get_active() is not None
+                    )
+                    if not awaiting_confirm and settings.follow_up_window_s <= 0:
                         break
-                    _emit_state(hud, "listening", "Follow-up window...")
+                    if stop_fn is not None and stop_fn():
+                        if awaiting_confirm and fast_path is not None:
+                            fast_path.cancel_pending(reason="stopped")
+                        break
+                    listen_timeout_s = (
+                        CONFIRMATION_TIMEOUT_S if awaiting_confirm else settings.follow_up_window_s
+                    )
+                    _emit_state(
+                        hud,
+                        "listening",
+                        "Awaiting confirmation..." if awaiting_confirm else "Follow-up window...",
+                    )
                     print(
-                        f"  [follow-up] listening for {settings.follow_up_window_s:.1f}s "
-                        "(silent or 'thank you' to sleep)...",
+                        f"  [{'confirm' if awaiting_confirm else 'follow-up'}] "
+                        f"listening for {listen_timeout_s:.1f}s "
+                        + ("(yes or no)..." if awaiting_confirm else "(silent or 'thank you' to sleep)..."),
                         flush=True,
                     )
                     followup_f32 = wake_session.capture_utterance(
                         debug=debug_wake,
                         play_chime=False,
-                        speech_start_timeout_s=settings.follow_up_window_s,
+                        speech_start_timeout_s=listen_timeout_s,
                         on_level=mic_level_cb,
                     )
                     if followup_f32.size == 0:
-                        print("  [follow-up] window closed -> sleep")
+                        if awaiting_confirm and fast_path is not None:
+                            fast_path.cancel_pending(reason="silence")
+                            print("  [confirm] silence -> cancelled & sleep")
+                            _emit_toast(
+                                hud,
+                                status="ok",
+                                title="Cancelled",
+                                message="Confirmation timed out; action cancelled.",
+                                route="local_fast_path",
+                            )
+                        else:
+                            print("  [follow-up] window closed -> sleep")
                         _emit_state(hud, "idle", "Standing by")
                         break
 
                     _emit_state(hud, "thinking", "Transcribing...")
                     followup_text, followup_stt_ms = stt.transcribe(followup_f32)
+                    if awaiting_confirm and not followup_text.strip():
+                        if fast_path is not None:
+                            fast_path.cancel_pending(reason="silence")
+                        print("  [confirm] empty transcript -> cancelled & sleep")
+                        _emit_toast(
+                            hud,
+                            status="ok",
+                            title="Cancelled",
+                            message="Confirmation cancelled.",
+                            route="local_fast_path",
+                        )
+                        _emit_state(hud, "idle", "Standing by")
+                        break
                     has_pending_confirm = (
                         fast_path is not None
                         and fast_path.confirmation_gate.get_active() is not None
