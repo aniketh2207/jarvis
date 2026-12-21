@@ -63,6 +63,12 @@ body,
   display: block;
 }
 
+.ultron-sphere-canvas:focus-visible {
+  outline: 2px solid var(--gold-core);
+  outline-offset: 2px;
+  border-radius: 50%;
+}
+
 .ultron-sphere-canvas:active {
   cursor: grabbing;
 }

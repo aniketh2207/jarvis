@@ -298,6 +298,16 @@ export function UltronJarvisSphere({
     let lastRenderTs = 0;
     const IDLE_FRAME_INTERVAL_MS = 55; // ~18 FPS while idle to reduce GPU/CPU drain
 
+    const motionQuery =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+    let reducedMotion = Boolean(motionQuery?.matches);
+    const onMotionChange = (ev: MediaQueryListEvent) => {
+      reducedMotion = ev.matches;
+    };
+    motionQuery?.addEventListener?.("change", onMotionChange);
+
     const drawSmoothArc3D = (
       radius: number,
       rx: number,
@@ -357,8 +367,9 @@ export function UltronJarvisSphere({
       smoothAudioRef.current += (targetLvl - smoothAudioRef.current) * lerpSpeed;
       const audio = smoothAudioRef.current;
 
-      const speedMult =
-        curState === "thinking"
+      const speedMult = reducedMotion
+        ? 0
+        : curState === "thinking"
           ? 2.1
           : curState === "speaking"
             ? 1.45 + audio * 1.3
@@ -391,7 +402,7 @@ export function UltronJarvisSphere({
       const globalAlpha = isOnline ? 1.0 : 0.45;
 
       // 1. Volumetric Golden Halo + Smooth Spherical Limb Gradient
-      const pulse = 0.5 + 0.5 * Math.sin(timeAcc * 2.0);
+      const pulse = reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(timeAcc * 2.0);
       const haloRadius = 105 + audio * 12 + pulse * 4;
       const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, haloRadius);
       grad.addColorStop(0, `rgba(${palette.coreRgb}, ${(0.48 + audio * 0.32) * globalAlpha})`);
@@ -685,6 +696,7 @@ export function UltronJarvisSphere({
     return () => {
       window.cancelAnimationFrame(raf);
       canvas.removeEventListener("wheel", onWheel);
+      motionQuery?.removeEventListener?.("change", onMotionChange);
     };
   }, []);
 
@@ -713,15 +725,27 @@ export function UltronJarvisSphere({
       dragOriginRef.current = null;
     };
 
+    const onCancel = () => {
+      cleanup();
+      dragOriginRef.current = null;
+    };
+
     const cleanup = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("pointercancel", onCancel);
     };
 
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("pointercancel", onCancel);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onEngageVoice();
+    }
   };
 
   return (
@@ -729,7 +753,15 @@ export function UltronJarvisSphere({
       ref={canvasRef}
       className="ultron-sphere-canvas"
       style={{ width: `${logicalSize}px`, height: `${logicalSize}px` }}
+      tabIndex={0}
+      role="button"
+      aria-label={
+        connected
+          ? "Activate Jarvis listening"
+          : "Jarvis daemon offline"
+      }
       onPointerDown={handlePointerDown}
+      onKeyDown={handleKeyDown}
       title={
         connected
           ? "Click to speak • Drag to move • Ctrl+Scroll to resize"
