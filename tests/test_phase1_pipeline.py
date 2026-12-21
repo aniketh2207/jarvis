@@ -636,6 +636,104 @@ def test_stt_parakeet_backend_and_ram_scrubbing() -> None:
     assert np.all(audio == 0.0)
 
 
+def test_conversation_memory_order_limit_expiry_and_no_tool_payloads(tmp_path: Path) -> None:
+    from backend.brain.vertex_client import ConversationMemory
+    from backend.router.fast_path import FastPathRouter
+    from backend.system_tools.contracts import ConfirmationGate
+
+    mem = ConversationMemory(max_turns=4, idle_ttl_seconds=120.0)
+    for i in range(1, 6):
+        mem.record(f"user {i}", f"assistant {i}", now=100.0 + i)
+    assert len(mem) == 4
+    assert mem.get_turns(now=110.0) == [
+        ("user 2", "assistant 2"),
+        ("user 3", "assistant 3"),
+        ("user 4", "assistant 4"),
+        ("user 5", "assistant 5"),
+    ]
+    # Expires after >120s idle
+    assert mem.get_turns(now=226.0) == []
+    assert len(mem) == 0
+
+    # VertexBrainClient passes plain-text history only (no raw tool payloads) and keeps cost logging unchanged
+    repo = JarvisRepository(tmp_path / "jarvis_mem.db")
+    breaker = DailyCircuitBreaker(repo, daily_cap=20)
+    seen_contents: list[object] = []
+
+    class _MemModelsAPI:
+        def generate_content(self, *, model, contents, config):
+            seen_contents.append(contents)
+            usage = SimpleNamespace(
+                prompt_token_count=40,
+                candidates_token_count=10,
+                thoughts_token_count=0,
+                cached_content_token_count=0,
+            )
+            if len(seen_contents) == 1:
+                fc = SimpleNamespace(name="dummy_tool", args={"k": "v"})
+                return SimpleNamespace(text=None, function_calls=[fc], candidates=[], usage_metadata=usage)
+            return SimpleNamespace(text=f"Reply {len(seen_contents)}, sir.", function_calls=[], candidates=[], usage_metadata=usage)
+
+    class _DummyExecutor:
+        gemini_tool = None
+
+        def get_workspace_aliases(self) -> list[str]:
+            return []
+
+        def build_gemini_tool(self):
+            return None
+
+        def execute(self, name: str, args: dict | None = None) -> dict:
+            return {"status": "ok", "action": name, "message": "ok", "data": {"secret_payload": "RAW_DATA"}}
+
+    brain = VertexBrainClient(
+        repository=repo,
+        circuit_breaker=breaker,
+        model="gemini-3.5-flash-lite",
+        tool_executor=_DummyExecutor(),  # type: ignore[arg-type]
+        client=SimpleNamespace(models=_MemModelsAPI()),
+    )
+    tts = _FakeTTS(repository=repo)
+    brain.generate_reply("turn one")
+    assert repo.get_daily_vertex_call_count() == 2
+
+    # Fast-path exchange is also recorded in RAM memory
+    fp = FastPathRouter(repository=repo, confirmation_gate=ConfirmationGate())
+    orig_route = fp.route
+    fp.route = lambda text: (  # type: ignore[method-assign]
+        SimpleNamespace(
+            tool_name="volume",
+            result={"status": "ok", "action": "volume_mute", "message": "Muted, sir.", "data": {}},
+            latency_ms=1.0,
+        )
+        if text == "mute"
+        else orig_route(text)
+    )
+    process_transcript(
+        transcript="mute",
+        stt_ms=10.0,
+        wake_label="test",
+        repo=repo,
+        brain=brain,
+        tts=tts,  # type: ignore[arg-type]
+        fast_path=fp,
+    )
+
+    brain.generate_reply("what did I just do")
+    latest_contents = seen_contents[-1]
+    assert isinstance(latest_contents, list)
+    roles = [c.role for c in latest_contents]
+    assert roles == ["user", "model", "user", "model", "user"]
+    flat_text = " ".join(
+        p.text for c in latest_contents for p in c.parts if getattr(p, "text", None)
+    )
+    assert "RAW_DATA" not in flat_text
+    assert "turn one" in flat_text
+    assert "mute" in flat_text
+    assert "Muted, sir." in flat_text
+
+
+
 def test_voice_loop_recovers_from_stt_and_tts_errors_and_clears_stale_trigger(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

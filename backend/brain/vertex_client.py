@@ -102,6 +102,78 @@ class BrainResponse:
     error_message: str | None = None
 
 
+class ConversationMemory:
+    """Short-lived RAM-only buffer storing the last N user/assistant plain-text pairs."""
+
+    def __init__(
+        self,
+        *,
+        max_turns: int = 4,
+        idle_ttl_seconds: float = 120.0,
+    ) -> None:
+        self.max_turns = max(0, int(max_turns))
+        self.idle_ttl_seconds = max(0.0, float(idle_ttl_seconds))
+        self._turns: list[tuple[str, str]] = []
+        self._last_active_at: float | None = None
+
+    def _expire_if_idle(self, now: float) -> None:
+        if self._last_active_at is not None and (now - self._last_active_at) > self.idle_ttl_seconds:
+            self._turns.clear()
+            self._last_active_at = None
+
+    def record(
+        self,
+        user_text: str,
+        assistant_text: str,
+        *,
+        now: float | None = None,
+    ) -> None:
+        """Append one plain-text user/assistant exchange, expiring stale history first."""
+        u = str(user_text).strip()
+        a = str(assistant_text).strip()
+        if not u or not a or self.max_turns == 0:
+            return
+        current = time.monotonic() if now is None else now
+        self._expire_if_idle(current)
+        self._turns.append((u, a))
+        if len(self._turns) > self.max_turns:
+            self._turns = self._turns[-self.max_turns :]
+        self._last_active_at = current
+
+    def replace_last_assistant(self, assistant_text: str) -> None:
+        """Update the latest assistant message (e.g., when a confirmation prompt is shortened)."""
+        a = str(assistant_text).strip()
+        if self._turns and a:
+            u, _ = self._turns[-1]
+            self._turns[-1] = (u, a)
+
+    def get_turns(self, *, now: float | None = None) -> list[tuple[str, str]]:
+        """Return active plain-text `(user, assistant)` pairs in chronological order."""
+        current = time.monotonic() if now is None else now
+        self._expire_if_idle(current)
+        return list(self._turns)
+
+    def get_history_contents(self, *, now: float | None = None) -> list[types.Content]:
+        """Convert active memory pairs into Gemini `Content` turns (no tool payloads)."""
+        contents: list[types.Content] = []
+        for user_text, assistant_text in self.get_turns(now=now):
+            contents.append(
+                types.Content(role="user", parts=[types.Part.from_text(text=user_text)])
+            )
+            contents.append(
+                types.Content(role="model", parts=[types.Part.from_text(text=assistant_text)])
+            )
+        return contents
+
+    def clear(self) -> None:
+        """Discard all in-RAM conversation history."""
+        self._turns.clear()
+        self._last_active_at = None
+
+    def __len__(self) -> int:
+        return len(self._turns)
+
+
 class VertexBrainClient:
     """Connects to Vertex AI via ADC with mandatory thinking_level=minimal and cost logging."""
 
@@ -119,6 +191,7 @@ class VertexBrainClient:
         cached_usd_per_1m: float = 0.03,
         tool_executor: ToolExecutor | None = None,
         client: Any | None = None,
+        memory: ConversationMemory | None = None,
     ) -> None:
         self.repository = repository
         self.circuit_breaker = circuit_breaker
@@ -129,6 +202,7 @@ class VertexBrainClient:
         self.output_usd_per_1m = output_usd_per_1m
         self.cached_usd_per_1m = cached_usd_per_1m
         self.tool_executor = tool_executor
+        self.memory = memory if memory is not None else ConversationMemory()
         self._use_low_fallback = False
 
         if client is not None:
@@ -150,6 +224,14 @@ class VertexBrainClient:
                 location=location,
                 credentials=credentials,
             )
+
+    def record_exchange(self, user_text: str, assistant_text: str) -> None:
+        """Record a plain-text user/assistant turn (e.g., from Fast-Path) in RAM memory."""
+        self.memory.record(user_text, assistant_text)
+
+    def replace_last_assistant(self, assistant_text: str) -> None:
+        """Update the latest assistant text stored in RAM memory."""
+        self.memory.replace_last_assistant(assistant_text)
 
     def calculate_cost(
         self,
@@ -248,7 +330,14 @@ class VertexBrainClient:
             include_salutation=include_salutation,
             workspace_aliases=workspace_aliases,
         )
-        contents: Any = cleaned
+        history_contents = self.memory.get_history_contents()
+        if history_contents:
+            contents: Any = [
+                *history_contents,
+                types.Content(role="user", parts=[types.Part.from_text(text=cleaned)]),
+            ]
+        else:
+            contents = cleaned
 
         total_in = 0
         total_out = 0
@@ -365,6 +454,9 @@ class VertexBrainClient:
                 or ("; ".join(tool_messages) if tool_messages else "")
                 or "I received your request, sir, though no text response was returned."
             )
+
+        # Store only plain user/assistant text in RAM (never raw tool payloads).
+        self.memory.record(cleaned, reply_text)
 
         return BrainResponse(
             text=reply_text,

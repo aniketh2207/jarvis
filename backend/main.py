@@ -165,6 +165,8 @@ def process_transcript(
                 error_message=err_msg,
                 latency_ms=stt_ms + fp_match.latency_ms,
             )
+            if hasattr(brain, "record_exchange"):
+                brain.record_exchange(transcript, spoken_msg)
             _emit_state(
                 hud,
                 "error" if status in ("error", "unsupported") else "speaking",
@@ -282,6 +284,8 @@ def process_transcript(
         if new_pending is not None and new_pending is not prev_pending:
             spoken_text = format_confirmation_question(new_pending)
             final_status = "needs_confirmation"
+            if hasattr(brain, "replace_last_assistant"):
+                brain.replace_last_assistant(spoken_text)
 
         _emit_state(
             hud,
