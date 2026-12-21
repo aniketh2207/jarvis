@@ -96,13 +96,22 @@ def test_daemon_websocket_sync_trigger_and_broadcast(tmp_path: Path, monkeypatch
 
             ws.send_json({"type": "trigger_listen"})
             ack = ws.receive_json()
-            assert ack == {"type": "ack", "action": "trigger_listen"}
+            assert ack == {"type": "ack", "action": "trigger_listen", "accepted": True}
             assert broadcaster.manual_trigger_event.is_set() is True
 
+            # Busy state must ignore trigger_listen and not queue a later click
+            broadcaster.manual_trigger_event.clear()
             broadcaster.emit_state("speaking", "Hello sir.")
             state_msg = ws.receive_json()
             assert state_msg["type"] == "state"
             assert state_msg["state"] == "speaking"
+
+            ws.send_json({"type": "trigger_listen"})
+            busy_ack = ws.receive_json()
+            assert busy_ack["type"] == "ack"
+            assert busy_ack["action"] == "trigger_listen"
+            assert busy_ack["accepted"] is False
+            assert broadcaster.manual_trigger_event.is_set() is False
 
             broadcaster.emit_audio_level(0.75, source="tts")
             level_msg = ws.receive_json()

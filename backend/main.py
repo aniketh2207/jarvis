@@ -923,6 +923,9 @@ def run_voice_loop(
             while max_turns <= 0 or turns < max_turns:
                 if stop_fn is not None and stop_fn():
                     break
+                # Discard any trigger click queued while busy before waiting for wake word.
+                if manual_trigger is not None:
+                    manual_trigger.clear()
                 _emit_state(hud, "idle", "Standing by")
                 try:
                     detected = wake_session.wait_for_wake_word(

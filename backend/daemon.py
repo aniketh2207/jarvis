@@ -427,10 +427,21 @@ def create_daemon_app(
                     continue
                 msg_type = msg.get("type")
                 if msg_type == "trigger_listen":
-                    broadcaster.manual_trigger_event.set()
-                    await websocket.send_text(
-                        json.dumps({"type": "ack", "action": "trigger_listen"})
-                    )
+                    if broadcaster.current_state == "idle":
+                        broadcaster.manual_trigger_event.set()
+                        await websocket.send_text(
+                            json.dumps({"type": "ack", "action": "trigger_listen", "accepted": True})
+                        )
+                    else:
+                        await websocket.send_text(
+                            json.dumps({
+                                "type": "ack",
+                                "action": "trigger_listen",
+                                "accepted": False,
+                                "reason": "busy",
+                                "state": broadcaster.current_state,
+                            })
+                        )
                 elif msg_type == "request_telemetry":
                     await websocket.send_text(
                         json.dumps(collect_live_telemetry(repository, settings))
