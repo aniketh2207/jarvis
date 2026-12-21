@@ -634,3 +634,212 @@ def test_stt_parakeet_backend_and_ram_scrubbing() -> None:
     assert latency >= 0.0
     assert seen == [(1600, 16000)]
     assert np.all(audio == 0.0)
+
+
+def test_voice_loop_recovers_from_stt_and_tts_errors_and_clears_stale_trigger(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import backend.main as main_mod
+    from backend.config import load_settings
+    from backend.daemon import HudEventBroadcaster
+    from backend.router.fast_path import FastPathRouter
+    from backend.system_tools.contracts import ConfirmationGate
+
+    settings = load_settings(env_path=tmp_path / "nonexistent.env")
+    repo = JarvisRepository(tmp_path / "jarvis_recover.db")
+    hud = HudEventBroadcaster()
+    toasts: list[dict] = []
+    orig_emit_toast = hud.emit_toast
+    hud.emit_toast = lambda **kw: (toasts.append(kw) or orig_emit_toast(**kw))  # type: ignore[method-assign]
+
+    fake_sd = SimpleNamespace(
+        PortAudioError=type("PortAudioError", (Exception,), {}),
+        default=SimpleNamespace(device=(0, 0)),
+        query_devices=lambda *a, **kw: {"name": "Fake Mic"},
+    )
+    monkeypatch.setitem(__import__("sys").modules, "sounddevice", fake_sd)
+
+    stt_calls = {"n": 0}
+    seen_transcripts: list[str] = []
+
+    class _FlakySTT:
+        def __init__(self, **kw) -> None:
+            pass
+
+        def warmup(self) -> None:
+            pass
+
+        def transcribe(self, audio):
+            stt_calls["n"] += 1
+            if stt_calls["n"] == 1:
+                raise RuntimeError("boom stt")
+            if stt_calls["n"] == 2:
+                return ("mute", 5.0)
+            return ("unmute", 5.0)
+
+    class _FakeStream:
+        def __init__(self, **kw) -> None:
+            self._muted = False
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+        def mute_input(self) -> None:
+            self._muted = True
+
+        def unmute_input(self) -> None:
+            self._muted = False
+
+    wake_calls = {"n": 0}
+    trigger_was_cleared: list[bool] = []
+
+    class _FakeWake:
+        engine_name = "fake"
+
+        def __init__(self, stream, **kw) -> None:
+            self.stream = stream
+
+        def wait_for_wake_word(self, stop_check=None, debug=False, manual_trigger=None):
+            wake_calls["n"] += 1
+            if manual_trigger is not None:
+                trigger_was_cleared.append(not manual_trigger.is_set())
+            return wake_calls["n"] <= 3
+
+        def capture_utterance(self, debug=False, play_chime=True, speech_start_timeout_s=None, on_level=None):
+            if not play_chime:
+                return np.empty(0, dtype=np.float32)
+            return np.ones(480, dtype=np.float32)
+
+        def close(self) -> None:
+            pass
+
+    tts_calls = {"n": 0}
+
+    class _FlakyTTS:
+        free_tier_limit = 1_000_000
+
+        def warmup(self) -> None:
+            pass
+
+        def speak(self, text, interaction_id=None, mic_stream=None, on_level=None):
+            tts_calls["n"] += 1
+            seen_transcripts.append(text)
+            if tts_calls["n"] == 1:
+                if mic_stream is not None:
+                    mic_stream.mute_input()
+                raise RuntimeError("boom tts")
+            return SimpleNamespace(
+                chars_used=len(text),
+                free_tier_remaining=1_000_000 - len(text),
+                cost_inr=0.0,
+                first_audio_ms=5.0,
+            )
+
+    fp = FastPathRouter(repository=repo, confirmation_gate=ConfirmationGate())
+    monkeypatch.setattr(
+        "backend.router.fast_path.control_volume",
+        lambda op, level=None: {"status": "ok", "action": f"volume_{op}", "message": f"vol {op}", "data": {}},
+    )
+    monkeypatch.setattr(main_mod, "SpeechToText", _FlakySTT)
+    monkeypatch.setattr(main_mod, "SingleAudioStream", _FakeStream)
+    monkeypatch.setattr(main_mod, "WakeWordSession", _FakeWake)
+
+    hud.manual_trigger_event.set()
+    brain = VertexBrainClient(
+        repository=repo,
+        circuit_breaker=DailyCircuitBreaker(repo, daily_cap=10),
+        client=_FakeGenAIClient("ok"),
+    )
+    rc = main_mod.run_voice_loop(
+        settings=settings,
+        repo=repo,
+        brain=brain,
+        tts=_FlakyTTS(),  # type: ignore[arg-type]
+        fast_path=fp,
+        hud=hud,
+        max_turns=2,
+        stream_reopen_backoff_s=(0.0, 0.0, 0.0, 0.0, 0.0),
+    )
+    assert rc == 0
+    assert trigger_was_cleared[0] is True
+    assert stt_calls["n"] == 3
+    assert seen_transcripts == ["vol mute", "vol unmute"]
+    assert any(t["status"] == "error" for t in toasts)
+    assert hud.current_state == "idle"
+
+
+def test_voice_loop_stream_failure_backoff_reports_not_alive(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import backend.main as main_mod
+    from backend.config import load_settings
+    from backend.daemon import HudEventBroadcaster
+
+    class _FakePAError(Exception):
+        pass
+
+    fake_sd = SimpleNamespace(
+        PortAudioError=_FakePAError,
+        default=SimpleNamespace(device=(0, 0)),
+        query_devices=lambda *a, **kw: {"name": "Fake Mic"},
+    )
+    monkeypatch.setitem(__import__("sys").modules, "sounddevice", fake_sd)
+
+    attempts = {"start": 0}
+
+    class _BrokenStream:
+        def __init__(self, **kw) -> None:
+            pass
+
+        def start(self) -> None:
+            attempts["start"] += 1
+            raise _FakePAError("mic unplugged")
+
+        def stop(self) -> None:
+            pass
+
+        def unmute_input(self) -> None:
+            pass
+
+    class _NoopSTT:
+        def __init__(self, **kw) -> None:
+            pass
+
+        def warmup(self) -> None:
+            pass
+
+    class _NoopTTS:
+        def warmup(self) -> None:
+            pass
+
+    monkeypatch.setattr(main_mod, "SpeechToText", _NoopSTT)
+    monkeypatch.setattr(main_mod, "SingleAudioStream", _BrokenStream)
+
+    settings = load_settings(env_path=tmp_path / "nonexistent.env")
+    repo = JarvisRepository(tmp_path / "jarvis_stream_fail.db")
+    hud = HudEventBroadcaster()
+    hud.set_voice_loop_alive(True)
+    brain = VertexBrainClient(
+        repository=repo,
+        circuit_breaker=DailyCircuitBreaker(repo, daily_cap=10),
+        client=_FakeGenAIClient("ok"),
+    )
+
+    rc = main_mod.run_voice_loop(
+        settings=settings,
+        repo=repo,
+        brain=brain,
+        tts=_NoopTTS(),  # type: ignore[arg-type]
+        hud=hud,
+        stream_reopen_backoff_s=(0.0, 0.0, 0.0, 0.0, 0.0),
+    )
+    assert rc == 1
+    assert attempts["start"] == 6  # initial open + 5 backoff retries
+    assert hud.voice_loop_alive is False
+    assert "5 reopen attempts" in (hud.voice_loop_error or "")
+

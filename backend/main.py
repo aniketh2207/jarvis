@@ -170,13 +170,42 @@ def process_transcript(
                 "error" if status in ("error", "unsupported") else "speaking",
                 spoken_msg,
             )
-            tts_res = _speak_with_hud(
-                tts,
-                spoken_msg,
-                interaction_id=interaction_id,
-                mic_stream=mic_stream,
-                hud=hud,
-            )
+            try:
+                tts_res = _speak_with_hud(
+                    tts,
+                    spoken_msg,
+                    interaction_id=interaction_id,
+                    mic_stream=mic_stream,
+                    hud=hud,
+                )
+            except Exception as exc:
+                if mic_stream is not None:
+                    mic_stream.unmute_input()
+                tts_err = f"{type(exc).__name__}: {exc}"
+                logger.exception("Fast-path TTS error for %r: %s", fp_match.tool_name, tts_err)
+                repo.update_interaction(
+                    interaction_id,
+                    status="error",
+                    tool_name=fp_match.tool_name,
+                    error_message=tts_err,
+                    latency_ms=round(stt_ms + fp_match.latency_ms, 2),
+                )
+                _emit_state(hud, "error", tts_err)
+                _emit_toast(
+                    hud,
+                    status="error",
+                    title="Speech Error",
+                    message=f"Could not speak response: {exc}",
+                    transcript=transcript,
+                    route="local_fast_path",
+                    latency_ms=stt_ms + fp_match.latency_ms,
+                )
+                _emit_state(hud, "idle", "Standing by")
+                print(
+                    f"[WAKE: {wake_label}] -> [TRANSCRIPT: {transcript!r}] -> "
+                    f"[ROUTE: local_fast_path ({fp_match.tool_name})] -> [TTS ERROR: {tts_err}]"
+                )
+                return
             total_ms = stt_ms + fp_match.latency_ms + tts_res.first_audio_ms
             repo.update_interaction(
                 interaction_id,
@@ -568,13 +597,37 @@ def handle_dismissal(
     remaining_free = max(0, tts.free_tier_limit - repo.get_monthly_tts_chars())
     if remaining_free >= len(reply_text):
         _emit_state(hud, "speaking", reply_text)
-        tts_res = _speak_with_hud(
-            tts,
-            reply_text,
-            interaction_id=interaction_id,
-            mic_stream=mic_stream,
-            hud=hud,
-        )
+        try:
+            tts_res = _speak_with_hud(
+                tts,
+                reply_text,
+                interaction_id=interaction_id,
+                mic_stream=mic_stream,
+                hud=hud,
+            )
+        except Exception as exc:
+            if mic_stream is not None:
+                mic_stream.unmute_input()
+            err_msg = f"{type(exc).__name__}: {exc}"
+            logger.exception("Dismissal TTS failed: %s", err_msg)
+            repo.update_interaction(
+                interaction_id,
+                status="error",
+                tool_name="dismissal",
+                error_message=err_msg,
+                latency_ms=round(stt_ms, 2),
+            )
+            _emit_toast(
+                hud,
+                status="error",
+                title="Speech Error",
+                message=err_msg,
+                transcript=transcript,
+                route="local_fast_path",
+                latency_ms=stt_ms,
+            )
+            _emit_state(hud, "idle", "Standing by")
+            return reply_text
         total_ms = stt_ms + tts_res.first_audio_ms
         repo.update_interaction(
             interaction_id,
@@ -727,6 +780,58 @@ def print_audio_devices() -> None:
             )
 
 
+_DEFAULT_STREAM_REOPEN_BACKOFF_S: tuple[float, ...] = (0.5, 1.0, 2.0, 4.0, 8.0)
+
+
+def _try_reopen_stream(
+    mic_stream: SingleAudioStream,
+    hud: HudEventBroadcaster | None,
+    backoff_s: tuple[float, ...],
+    stop_fn: Any,
+) -> bool:
+    """Attempt to reopen a failed audio stream with backoff; mark voice_loop_alive=False on failure."""
+    last_exc: Exception | None = None
+    for attempt, delay in enumerate(backoff_s, start=1):
+        if stop_fn is not None and stop_fn():
+            return False
+        logger.warning(
+            "Audio stream error; reopen attempt %d/%d in %.2fs",
+            attempt,
+            len(backoff_s),
+            delay,
+        )
+        if delay > 0:
+            time.sleep(delay)
+        if stop_fn is not None and stop_fn():
+            return False
+        try:
+            mic_stream.stop()
+        except Exception:
+            pass
+        try:
+            mic_stream.start()
+            mic_stream.unmute_input()
+            logger.info("Audio stream reopened on attempt %d/%d", attempt, len(backoff_s))
+            return True
+        except Exception as exc:
+            last_exc = exc
+            logger.warning("Audio stream reopen attempt %d failed: %s", attempt, exc)
+
+    err_msg = f"Audio stream failed after {len(backoff_s)} reopen attempts: {last_exc}"
+    logger.error("%s", err_msg)
+    if hud is not None:
+        hud.set_voice_loop_alive(False, error=err_msg)
+    _emit_state(hud, "error", err_msg)
+    _emit_toast(
+        hud,
+        status="error",
+        title="Microphone Lost",
+        message=err_msg,
+        route="daemon",
+    )
+    return False
+
+
 def run_voice_loop(
     *,
     settings: Settings,
@@ -738,10 +843,12 @@ def run_voice_loop(
     max_turns: int = 0,
     input_device: int | None = None,
     debug_wake: bool = False,
+    stream_reopen_backoff_s: tuple[float, ...] = _DEFAULT_STREAM_REOPEN_BACKOFF_S,
 ) -> int:
     """Run the single-stream offline wake-word -> STT -> Vertex AI -> TTS loop."""
     import sounddevice as sd
 
+    stream_errors = (sd.PortAudioError, OSError)
     dev_idx = input_device if input_device is not None else sd.default.device[0]
     dev_name = sd.query_devices(dev_idx, kind="input")["name"] if dev_idx is not None else "default"
 
@@ -756,11 +863,21 @@ def run_voice_loop(
 
     turns = 0
     cooldown = GreetingCooldown(cooldown_seconds=settings.greeting_cooldown_s)
-    with SingleAudioStream(
+    stop_fn = (lambda: hud.stop_event.is_set()) if hud is not None else None
+    manual_trigger = hud.manual_trigger_event if hud is not None else None
+    mic_stream = SingleAudioStream(
         sample_rate=settings.audio_sample_rate,
         channels=settings.audio_channels,
         device=input_device,
-    ) as mic_stream:
+    )
+    try:
+        try:
+            mic_stream.start()
+        except stream_errors as exc:
+            logger.exception("Initial audio stream open failed: %s", exc)
+            if not _try_reopen_stream(mic_stream, hud, stream_reopen_backoff_s, stop_fn):
+                return 1
+
         wake_session = WakeWordSession(
             mic_stream,
             engine=settings.wake_word_engine,
@@ -779,78 +896,114 @@ def run_voice_loop(
         print(f"Listening for {wake_phrase}... Press Ctrl+C to exit.\n")
         _emit_state(hud, "idle", "Standing by")
 
-        stop_fn = (lambda: hud.stop_event.is_set()) if hud is not None else None
-        manual_trigger = hud.manual_trigger_event if hud is not None else None
+        def _handle_turn_error(exc: Exception, *, label: str) -> None:
+            err_msg = f"{type(exc).__name__}: {exc}"
+            logger.exception("Voice loop %s error: %s", label, err_msg)
+            if fast_path is not None:
+                fast_path.cancel_pending(reason="error")
+            try:
+                mic_stream.unmute_input()
+            except Exception:
+                pass
+            _emit_state(hud, "error", err_msg)
+            _emit_toast(
+                hud,
+                status="error",
+                title="Voice Turn Error",
+                message=err_msg,
+                route="daemon",
+            )
+            _emit_state(hud, "idle", "Standing by")
 
         try:
             while max_turns <= 0 or turns < max_turns:
                 if stop_fn is not None and stop_fn():
                     break
                 _emit_state(hud, "idle", "Standing by")
-                detected = wake_session.wait_for_wake_word(
-                    stop_check=stop_fn,
-                    debug=debug_wake,
-                    manual_trigger=manual_trigger,
-                )
+                try:
+                    detected = wake_session.wait_for_wake_word(
+                        stop_check=stop_fn,
+                        debug=debug_wake,
+                        manual_trigger=manual_trigger,
+                    )
+                except stream_errors as exc:
+                    _handle_turn_error(exc, label="wake-stream")
+                    if not _try_reopen_stream(mic_stream, hud, stream_reopen_backoff_s, stop_fn):
+                        return 1
+                    continue
+                except Exception as exc:
+                    _handle_turn_error(exc, label="wake-wait")
+                    continue
                 if not detected:
                     break
 
-                _emit_state(hud, "listening", "Listening...")
-                mic_level_cb = (lambda lvl: hud.emit_audio_level(lvl, source="mic")) if hud is not None else None
-                audio_f32 = wake_session.capture_utterance(
-                    debug=debug_wake,
-                    on_level=mic_level_cb,
+                mic_level_cb = (
+                    (lambda lvl: hud.emit_audio_level(lvl, source="mic")) if hud is not None else None
                 )
-                transcript = ""
-                stt_ms = 0.0
-                if audio_f32.size > 0:
-                    _emit_state(hud, "thinking", "Transcribing...")
-                    transcript, stt_ms = stt.transcribe(audio_f32)
+                try:
+                    _emit_state(hud, "listening", "Listening...")
+                    audio_f32 = wake_session.capture_utterance(
+                        debug=debug_wake,
+                        on_level=mic_level_cb,
+                    )
+                    transcript = ""
+                    stt_ms = 0.0
+                    if audio_f32.size > 0:
+                        _emit_state(hud, "thinking", "Transcribing...")
+                        transcript, stt_ms = stt.transcribe(audio_f32)
 
-                if not transcript:
-                    handle_wake_only(
-                        wake_label=wake_session.engine_name,
-                        repo=repo,
-                        tts=tts,
-                        mic_stream=mic_stream,
-                        include_salutation=cooldown.should_greet(),
-                        hud=hud,
-                    )
-                    cooldown.mark_used()
-                else:
-                    has_pending_confirm = (
-                        fast_path is not None
-                        and fast_path.confirmation_gate.get_active() is not None
-                    )
-                    if not has_pending_confirm:
-                        skip_init, init_reason = is_dismissal_or_noise(transcript)
-                        if skip_init and init_reason == "dismissal":
-                            handle_dismissal(
-                                transcript=transcript,
-                                stt_ms=stt_ms,
-                                wake_label=wake_session.engine_name,
-                                repo=repo,
-                                tts=tts,
-                                mic_stream=mic_stream,
-                                hud=hud,
-                            )
-                            cooldown.mark_used()
-                            continue
+                    if not transcript:
+                        handle_wake_only(
+                            wake_label=wake_session.engine_name,
+                            repo=repo,
+                            tts=tts,
+                            mic_stream=mic_stream,
+                            include_salutation=cooldown.should_greet(),
+                            hud=hud,
+                        )
+                        cooldown.mark_used()
+                    else:
+                        has_pending_confirm = (
+                            fast_path is not None
+                            and fast_path.confirmation_gate.get_active() is not None
+                        )
+                        if not has_pending_confirm:
+                            skip_init, init_reason = is_dismissal_or_noise(transcript)
+                            if skip_init and init_reason == "dismissal":
+                                handle_dismissal(
+                                    transcript=transcript,
+                                    stt_ms=stt_ms,
+                                    wake_label=wake_session.engine_name,
+                                    repo=repo,
+                                    tts=tts,
+                                    mic_stream=mic_stream,
+                                    hud=hud,
+                                )
+                                cooldown.mark_used()
+                                continue
 
-                    turns += 1
-                    process_transcript(
-                        transcript=transcript,
-                        stt_ms=stt_ms,
-                        wake_label=wake_session.engine_name,
-                        repo=repo,
-                        brain=brain,
-                        tts=tts,
-                        mic_stream=mic_stream,
-                        include_salutation=cooldown.should_greet(),
-                        fast_path=fast_path,
-                        hud=hud,
-                    )
-                    cooldown.mark_used()
+                        turns += 1
+                        process_transcript(
+                            transcript=transcript,
+                            stt_ms=stt_ms,
+                            wake_label=wake_session.engine_name,
+                            repo=repo,
+                            brain=brain,
+                            tts=tts,
+                            mic_stream=mic_stream,
+                            include_salutation=cooldown.should_greet(),
+                            fast_path=fast_path,
+                            hud=hud,
+                        )
+                        cooldown.mark_used()
+                except stream_errors as exc:
+                    _handle_turn_error(exc, label="wake-stream")
+                    if not _try_reopen_stream(mic_stream, hud, stream_reopen_backoff_s, stop_fn):
+                        return 1
+                    continue
+                except Exception as exc:
+                    _handle_turn_error(exc, label="wake-turn")
+                    continue
 
                 # Multi-turn follow-up window (up to 8s for pending confirmation; ₹0 while silent)
                 while max_turns <= 0 or turns < max_turns:
@@ -864,97 +1017,123 @@ def run_voice_loop(
                         if awaiting_confirm and fast_path is not None:
                             fast_path.cancel_pending(reason="stopped")
                         break
-                    listen_timeout_s = (
-                        CONFIRMATION_TIMEOUT_S if awaiting_confirm else settings.follow_up_window_s
-                    )
-                    _emit_state(
-                        hud,
-                        "listening",
-                        "Awaiting confirmation..." if awaiting_confirm else "Follow-up window...",
-                    )
-                    print(
-                        f"  [{'confirm' if awaiting_confirm else 'follow-up'}] "
-                        f"listening for {listen_timeout_s:.1f}s "
-                        + ("(yes or no)..." if awaiting_confirm else "(silent or 'thank you' to sleep)..."),
-                        flush=True,
-                    )
-                    followup_f32 = wake_session.capture_utterance(
-                        debug=debug_wake,
-                        play_chime=False,
-                        speech_start_timeout_s=listen_timeout_s,
-                        on_level=mic_level_cb,
-                    )
-                    if followup_f32.size == 0:
-                        if awaiting_confirm and fast_path is not None:
-                            fast_path.cancel_pending(reason="silence")
-                            print("  [confirm] silence -> cancelled & sleep")
+                    try:
+                        just_interrupted = was_interrupted
+                                listen_timeout_s = (
+                            CONFIRMATION_TIMEOUT_S
+                            if awaiting_confirm
+                            else (
+                                settings.speech_start_timeout_s
+                                if just_interrupted
+                                else settings.follow_up_window_s
+                            )
+                        )
+                        _emit_state(
+                            hud,
+                            "listening",
+                            "Awaiting confirmation..."
+                            if awaiting_confirm
+                            else ("Listening..." if just_interrupted else "Follow-up window..."),
+                        )
+                        print(
+                            f"  [{'confirm' if awaiting_confirm else ('barge-in' if just_interrupted else 'follow-up')}] "
+                            f"listening for {listen_timeout_s:.1f}s "
+                            + (
+                                "(yes or no)..."
+                                if awaiting_confirm
+                                else ("(interrupted — speak now)..." if just_interrupted else "(silent or 'thank you' to sleep)...")
+                            ),
+                            flush=True,
+                        )
+                        followup_f32 = wake_session.capture_utterance(
+                            debug=debug_wake,
+                            play_chime=False,
+                            speech_start_timeout_s=listen_timeout_s,
+                            on_level=mic_level_cb,
+                        )
+                        if followup_f32.size == 0:
+                            if awaiting_confirm and fast_path is not None:
+                                fast_path.cancel_pending(reason="silence")
+                                print("  [confirm] silence -> cancelled & sleep")
+                                _emit_toast(
+                                    hud,
+                                    status="ok",
+                                    title="Cancelled",
+                                    message="Confirmation timed out; action cancelled.",
+                                    route="local_fast_path",
+                                )
+                            else:
+                                print("  [follow-up] window closed -> sleep")
+                            _emit_state(hud, "idle", "Standing by")
+                            break
+
+                        _emit_state(hud, "thinking", "Transcribing...")
+                        followup_text, followup_stt_ms = stt.transcribe(followup_f32)
+                        if awaiting_confirm and not followup_text.strip():
+                            if fast_path is not None:
+                                fast_path.cancel_pending(reason="silence")
+                            print("  [confirm] empty transcript -> cancelled & sleep")
                             _emit_toast(
                                 hud,
                                 status="ok",
                                 title="Cancelled",
-                                message="Confirmation timed out; action cancelled.",
+                                message="Confirmation cancelled.",
                                 route="local_fast_path",
                             )
-                        else:
-                            print("  [follow-up] window closed -> sleep")
-                        _emit_state(hud, "idle", "Standing by")
-                        break
-
-                    _emit_state(hud, "thinking", "Transcribing...")
-                    followup_text, followup_stt_ms = stt.transcribe(followup_f32)
-                    if awaiting_confirm and not followup_text.strip():
-                        if fast_path is not None:
-                            fast_path.cancel_pending(reason="silence")
-                        print("  [confirm] empty transcript -> cancelled & sleep")
-                        _emit_toast(
-                            hud,
-                            status="ok",
-                            title="Cancelled",
-                            message="Confirmation cancelled.",
-                            route="local_fast_path",
-                        )
-                        _emit_state(hud, "idle", "Standing by")
-                        break
-                    has_pending_confirm = (
-                        fast_path is not None
-                        and fast_path.confirmation_gate.get_active() is not None
-                    )
-                    if not has_pending_confirm:
-                        skip, reason = is_dismissal_or_noise(followup_text)
-                        if skip:
-                            if reason == "dismissal":
-                                handle_dismissal(
-                                    transcript=followup_text,
-                                    stt_ms=followup_stt_ms,
-                                    repo=repo,
-                                    tts=tts,
-                                    mic_stream=mic_stream,
-                                    hud=hud,
-                                )
-                                cooldown.mark_used()
-                            else:
-                                print(f"  [follow-up] {reason} ({followup_text!r}) -> sleep")
-                                _emit_state(hud, "idle", "Standing by")
+                            _emit_state(hud, "idle", "Standing by")
                             break
+                        has_pending_confirm = (
+                            fast_path is not None
+                            and fast_path.confirmation_gate.get_active() is not None
+                        )
+                        if not has_pending_confirm:
+                            skip, reason = is_dismissal_or_noise(followup_text)
+                            if skip:
+                                if reason == "dismissal":
+                                    handle_dismissal(
+                                        transcript=followup_text,
+                                        stt_ms=followup_stt_ms,
+                                        repo=repo,
+                                        tts=tts,
+                                        mic_stream=mic_stream,
+                                        hud=hud,
+                                    )
+                                    cooldown.mark_used()
+                                else:
+                                    print(f"  [follow-up] {reason} ({followup_text!r}) -> sleep")
+                                    _emit_state(hud, "idle", "Standing by")
+                                break
 
-                    turns += 1
-                    process_transcript(
-                        transcript=followup_text,
-                        stt_ms=followup_stt_ms,
-                        wake_label="follow-up",
-                        repo=repo,
-                        brain=brain,
-                        tts=tts,
-                        mic_stream=mic_stream,
-                        include_salutation=False,
-                        fast_path=fast_path,
-                        hud=hud,
-                    )
-                    cooldown.mark_used()
+                        turns += 1
+                        process_transcript(
+                            transcript=followup_text,
+                            stt_ms=followup_stt_ms,
+                            wake_label="follow-up",
+                            repo=repo,
+                            brain=brain,
+                            tts=tts,
+                            mic_stream=mic_stream,
+                            include_salutation=False,
+                            fast_path=fast_path,
+                            hud=hud,
+                        )
+                        cooldown.mark_used()
+                    except stream_errors as exc:
+                        _handle_turn_error(exc, label="follow-up-stream")
+                        if not _try_reopen_stream(mic_stream, hud, stream_reopen_backoff_s, stop_fn):
+                            return 1
+                        break
+                    except Exception as exc:
+                        _handle_turn_error(exc, label="follow-up-turn")
+                        break
         except KeyboardInterrupt:
             print("\nStopping Jarvis Phase 1 CLI loop.")
         finally:
+            if fast_path is not None and fast_path.confirmation_gate.get_active() is not None:
+                fast_path.cancel_pending(reason="shutdown")
             wake_session.close()
+    finally:
+        mic_stream.stop()
 
     return 0
 

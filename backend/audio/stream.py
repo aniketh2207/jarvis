@@ -113,6 +113,12 @@ class SingleAudioStream:
                 stream.close()
         self.clear_buffers()
 
+    def reopen(self) -> None:
+        """Close and reopen the single microphone input stream cleanly."""
+        self.stop()
+        self._muted = False
+        self.start()
+
     def __enter__(self) -> SingleAudioStream:
         self.start()
         return self
