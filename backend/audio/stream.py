@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import queue
 import threading
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
-import sounddevice as sd
+
+if TYPE_CHECKING:
+    import sounddevice as sd
 
 
 class SingleAudioStream:
@@ -37,7 +40,7 @@ class SingleAudioStream:
         self._ring_filled = 0
         self._ring_lock = threading.Lock()
         self._frame_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=300)
-        self._stream: sd.InputStream | None = None
+        self._stream: Any = None
         self._muted = False
         self._wake_only = False
         self.overflow_count = 0
@@ -53,7 +56,7 @@ class SingleAudioStream:
         indata: np.ndarray,
         frames: int,
         time_info: object,
-        status: sd.CallbackFlags,
+        status: Any,
     ) -> None:
         if status:
             self.overflow_count += 1
@@ -98,6 +101,8 @@ class SingleAudioStream:
         """Open and start the single 16 kHz mono microphone input stream."""
         if self._stream is not None:
             return
+        import sounddevice as sd
+
         self._stream = sd.InputStream(
             samplerate=self.sample_rate,
             channels=self.channels,

@@ -181,6 +181,10 @@ def test_confirmation_gate_cannot_be_bypassed_and_executes_on_confirm(
 
 
 def test_performance_tool_live_smoke() -> None:
+    import sys
+
+    if sys.platform != "win32":
+        pytest.skip("Windows-only live system drive smoke test")
     res = get_performance_status("summary")
     assert res["status"] == "ok"
     assert "cpu_percent" in res["data"]
@@ -698,7 +702,6 @@ def test_brightness_multi_monitor_steps_independently(monkeypatch: pytest.Monkey
     assert dec["status"] == "ok"
     assert set_calls == [(0, 0), (65, 1)]
     assert dec["data"]["new_levels"] == [0, 65]
-
 
 
 def test_media_play_and_pause_check_playback_state(

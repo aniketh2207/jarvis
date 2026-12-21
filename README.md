@@ -1,0 +1,115 @@
+# Jarvis v1
+
+Windows 11 voice-first desktop assistant built around a single-stream audio capture pipeline, a zero-cost deterministic Fast-Path router, Vertex AI tool calling, Google Cloud Chirp 3: HD speech synthesis, and an optional always-on-top Tauri + React floating orb HUD.
+
+## Architecture
+
+```
+Microphone (16 kHz mono PCM, single stream)
+  └─ WakeWordSession (openWakeWord "Hey Jarvis" or Porcupine "Jarvis" + Silero VAD)
+       └─ SpeechToText (Faster-Whisper or NVIDIA Parakeet ONNX; RAM scrubbed after transcribe)
+            ├─ Local Fast-Path (₹0, <50 ms): volume, brightness, media, workspaces, apps, status, confirmations
+            └─ Smart Path (Vertex AI Gemini, thinking_level=minimal, 4-turn RAM memory, daily cap)
+                 └─ ToolExecutor (strict JSON envelopes, Python-enforced confirmation gate)
+                      └─ Chirp 3: HD TTS (streaming PCM to speakers, zero audio saved to disk)
+                           └─ SQLite (WAL mode): interactions, workspaces, cost_ledger
+                                └─ Local FastAPI/WebSocket daemon (loopback only) ↔ Tauri/React HUD
+```
+
+## Setup
+
+### 1. Python backend (Windows 11)
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+### 2. Google Cloud authentication
+
+Jarvis uses **Application Default Credentials (ADC)** for both Vertex AI and Cloud Text-to-Speech (Chirp 3: HD):
+
+```powershell
+gcloud auth application-default login
+gcloud config set project YOUR_GCP_PROJECT_ID
+```
+
+Ensure the **Vertex AI API** and **Cloud Text-to-Speech API** are enabled in your GCP project.
+
+### 3. Environment configuration (`.env`)
+
+Copy `.env.example` to `.env` and fill in your values (never commit `.env`):
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Key settings:
+- `GOOGLE_CLOUD_PROJECT`: your GCP project ID.
+- `VERTEX_MODEL`: defaults to `gemini-3.5-flash-lite` (`thinking_level=minimal`).
+- `VERTEX_DAILY_CAP`: daily request circuit breaker (default `100`, reset by local calendar day).
+- `STT_DEVICE`: `cuda` (default, <1.2 GB VRAM) or `cpu` fallback.
+- `SPEECH_START_TIMEOUT_S`: seconds after the wake chime to start speaking (default `2.5`).
+- `BARGE_IN_ENABLED`: allow interrupting spoken replies with the wake word on the single mic stream (default `true`; set `false` if loud speakers self-trigger).
+- `TRANSCRIPT_RETENTION_DAYS`: older transcript/error text is redacted at startup while preserving `cost_ledger` totals (default `30`).
+- `HUD_WS_HOST` / `HUD_WS_PORT`: loopback-only WebSocket bind address (default `127.0.0.1:8765`; non-loopback hosts are rejected).
+
+## Running
+
+```powershell
+# CLI voice loop
+python -m backend.main
+
+# Daemon mode (voice loop + local WebSocket server for HUD)
+python -m backend.main --daemon
+
+# One-shot text command (no microphone needed)
+python -m backend.main --text "check battery and ram usage"
+
+# Monthly cost & Chirp 3: HD free-tier report
+python -m backend.main --cost-report
+
+# Manage allowlisted workspaces
+python -m backend.main --add-workspace myproj "C:\path\to\project"
+python -m backend.main --list-workspaces
+
+# List microphone input devices
+python -m backend.main --list-devices
+```
+
+### Floating HUD (optional)
+
+```powershell
+cd hud
+npm install
+npm run build        # TypeScript check + Vite bundle
+npm run tauri dev    # Launch floating Tauri HUD
+```
+
+The HUD window intentionally uses `focus: false` and `WS_EX_NOACTIVATE` so it never steals focus from active apps.
+
+## Example Voice Commands
+
+- **Volume:** "set volume to 40", "volume up by 15", "mute", "unmute"
+- **Brightness:** "set brightness to 60", "increase brightness", "dim screen" (multi-monitor step preserves each monitor's own offset)
+- **Media:** "play", "pause", "play pause", "next track", "previous track", "stop music"
+- **Apps & Workspaces:** "open notepad", "open jarvis workspace", "close VS Code" (destructive actions require direct yes/no confirmation within 8 seconds)
+- **Status:** "system status", "cpu usage", "check battery and ram usage"
+- **Compound / open-ended:** routed to Vertex AI with the last 4 text exchanges (2-minute idle expiry, RAM only)
+
+## Safety & Privacy Guardrails
+
+- Destructive actions (closing IDEs/browsers, locking the screen) use a Python-only confirmation gate that the LLM cannot bypass. Confirmations apply strictly to the reply immediately following the question.
+- No raw microphone audio or TTS audio is ever written to disk.
+- No LLM-generated strings are ever passed to shell commands or PowerShell.
+- Old transcript text is redacted after `TRANSCRIPT_RETENTION_DAYS` without deleting rows needed for cost accounting.
+- The local daemon refuses non-loopback bind addresses and clamps `/recent` limits to `1-50`.
+
+## Running Tests
+
+```powershell
+python -m pytest -q
+```
+
+Tests mock cloud APIs and never make real Google Cloud calls. Audio modules import `sounddevice` lazily so tests can import cleanly on systems without PortAudio, and Windows-only runtime behavior is skipped off Windows.

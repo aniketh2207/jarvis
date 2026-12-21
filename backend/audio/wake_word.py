@@ -9,7 +9,6 @@ from collections import deque
 from typing import Callable, Protocol
 
 import numpy as np
-import sounddevice as sd
 
 from backend.audio.stream import SingleAudioStream
 
@@ -18,6 +17,7 @@ logger = logging.getLogger(__name__)
 
 def play_wake_chime(sample_rate: int = 24000, blocking: bool = False) -> None:
     """Play a brief, non-blocking-safe local confirmation chime in memory."""
+    import sounddevice as sd
 
     t1 = np.linspace(0.0, 0.065, int(sample_rate * 0.065), endpoint=False, dtype=np.float32)
     t2 = np.linspace(0.0, 0.095, int(sample_rate * 0.095), endpoint=False, dtype=np.float32)

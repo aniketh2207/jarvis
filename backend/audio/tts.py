@@ -11,7 +11,6 @@ from typing import Any, Callable, Iterator
 
 import google.auth
 import numpy as np
-import sounddevice as sd
 from google.cloud import texttospeech
 
 from backend.audio.stream import SingleAudioStream
@@ -117,6 +116,8 @@ class ChirpTTS:
         first_audio_ms: float | None = None
         chunk_bytes = 2400  # 50 ms @ 24 kHz int16 for responsive barge-in cutoff
         try:
+            import sounddevice as sd
+
             responses = self._client.streaming_synthesize(
                 requests=self._stream_requests(text),
                 timeout=getattr(self, "timeout_s", DEFAULT_TTS_TIMEOUT_S),
@@ -201,6 +202,8 @@ class ChirpTTS:
         if pcm_bytes.startswith(b"RIFF") and len(pcm_bytes) > 44:
             pcm_bytes = pcm_bytes[44:]
         first_audio_ms = (time.perf_counter() - t0) * 1000.0
+        import sounddevice as sd
+
         try:
             with sd.RawOutputStream(
                 samplerate=CHIRP_SAMPLE_RATE_HZ,

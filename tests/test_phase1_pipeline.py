@@ -733,7 +733,6 @@ def test_conversation_memory_order_limit_expiry_and_no_tool_payloads(tmp_path: P
     assert "Muted, sir." in flat_text
 
 
-
 def test_cloud_timeouts_recover_to_idle_with_hud_error(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -797,7 +796,6 @@ def test_cloud_timeouts_recover_to_idle_with_hud_error(
     with pytest.raises(TimeoutError):
         engine.speak("hello")
     assert fallback_called == []
-
 
 
 def test_voice_loop_recovers_from_stt_and_tts_errors_and_clears_stale_trigger(
@@ -1006,6 +1004,20 @@ def test_voice_loop_stream_failure_backoff_reports_not_alive(
     assert attempts["start"] == 6  # initial open + 5 backoff retries
     assert hud.voice_loop_alive is False
     assert "5 reopen attempts" in (hud.voice_loop_error or "")
+
+
+def test_audio_modules_import_without_portaudio() -> None:
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; sys.modules['sounddevice'] = None; "
+        "import backend.audio.stream, backend.audio.tts, backend.audio.wake_word; "
+        "print('IMPORT_OK')"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert "IMPORT_OK" in proc.stdout
 
 
 def test_stream_wake_only_mode_skips_ring_buffer() -> None:
