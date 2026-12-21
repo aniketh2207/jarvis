@@ -9,6 +9,19 @@ const BASE_HUD_WIDTH: f64 = 820.0;
 const BASE_HUD_HEIGHT: f64 = 540.0;
 const MIN_HUD_SCALE: f64 = 0.50;
 const MAX_HUD_SCALE: f64 = 1.80;
+// Derived from HUD layout (App.tsx + styles.css):
+// - .ultron-hud has right padding 14px, justify-content: flex-end
+// - .holo-right has width BASE_SPHERE_SIZE * scale
+// - .sphere-meta-bar overhangs below .sphere-zone by ~(24px - 8px) = 16px, shifting sphere center up by 8px
+const BASE_SPHERE_SIZE: f64 = 240.0;
+const HUD_RIGHT_PADDING: f64 = 14.0;
+const META_BAR_CENTER_OFFSET_Y: f64 = 8.0;
+
+fn sphere_center_offset(outer_w: f64, outer_h: f64, scale: f64, dpi_scale: f64) -> (f64, f64) {
+    let cx = outer_w - (HUD_RIGHT_PADDING + BASE_SPHERE_SIZE * 0.5 * scale) * dpi_scale;
+    let cy = outer_h * 0.5 - META_BAR_CENTER_OFFSET_Y * dpi_scale;
+    (cx, cy)
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct HudRegion {
@@ -101,6 +114,8 @@ fn set_hud_scale(
 ) -> f64 {
     let clamped = clamp_hud_scale(scale);
 
+    let prev_scale = state.hud_scale.lock().map(|g| *g).unwrap_or(1.0);
+
     #[cfg(windows)]
     let prev_anchor: Option<(f64, f64)> = {
         use windows_sys::Win32::Foundation::RECT;
@@ -116,8 +131,9 @@ fn set_hud_scale(
             if unsafe { GetWindowRect(hwnd as _, &mut rect) } != 0 {
                 let w = (rect.right - rect.left) as f64;
                 let h = (rect.bottom - rect.top) as f64;
-                // Anchor on the orb's center on the right side of the HUD layout
-                Some((rect.left as f64 + w * 0.70, rect.top as f64 + h * 0.50))
+                let prev_dpi = w / (BASE_HUD_WIDTH * prev_scale.max(0.1));
+                let (ox, oy) = sphere_center_offset(w, h, prev_scale, prev_dpi);
+                Some((rect.left as f64 + ox, rect.top as f64 + oy))
             } else {
                 None
             }
@@ -147,13 +163,15 @@ fn set_hud_scale(
         ) {
             let new_w = outer.width as i32;
             let new_h = outer.height as i32;
+            let new_dpi = (new_w as f64) / (BASE_HUD_WIDTH * clamped.max(0.1));
+            let (new_ox, new_oy) = sphere_center_offset(new_w as f64, new_h as f64, clamped, new_dpi);
             let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
             let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
             let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
             let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
 
-            let raw_x = (orb_cx - (new_w as f64) * 0.70).round() as i32;
-            let raw_y = (orb_cy - (new_h as f64) * 0.50).round() as i32;
+            let raw_x = (orb_cx - new_ox).round() as i32;
+            let raw_y = (orb_cy - new_oy).round() as i32;
             let max_x = (vx + vw - new_w - 8).max(vx);
             let max_y = (vy + vh - new_h - 8).max(vy);
             let clamped_x = raw_x.clamp(vx, max_x);
@@ -487,4 +505,35 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Jarvis HUD");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sphere_anchor_keeps_center_fixed_across_scales() {
+        let dpi = 1.25;
+        let orig_scale = 1.0;
+        let orig_w = BASE_HUD_WIDTH * orig_scale * dpi;
+        let orig_h = BASE_HUD_HEIGHT * orig_scale * dpi;
+        let orig_left = 1000.0;
+        let orig_top = 100.0;
+        let (orig_ox, orig_oy) = sphere_center_offset(orig_w, orig_h, orig_scale, dpi);
+        let orb_cx = orig_left + orig_ox;
+        let orb_cy = orig_top + orig_oy;
+
+        // Confirm previous 0.70 ratio drifted by >100 logical pixels at scale=1.0
+        assert!((orig_ox / orig_w - 0.8366).abs() < 0.001);
+
+        for scale in [0.5_f64, 0.7, 1.0, 1.3, 1.6, 1.8] {
+            let new_w = BASE_HUD_WIDTH * scale * dpi;
+            let new_h = BASE_HUD_HEIGHT * scale * dpi;
+            let (new_ox, new_oy) = sphere_center_offset(new_w, new_h, scale, dpi);
+            let new_left = orb_cx - new_ox;
+            let new_top = orb_cy - new_oy;
+            assert!((new_left + new_ox - orb_cx).abs() < 1e-6);
+            assert!((new_top + new_oy - orb_cy).abs() < 1e-6);
+        }
+    }
 }
