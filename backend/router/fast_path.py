@@ -423,7 +423,11 @@ class FastPathRouter:
             return ("brightness", control_brightness("decrease", level=15))
 
         # 3. Media & Focus
-        if re.fullmatch(r"(?:play|pause|play pause|resume|toggle playback|toggle media)", text):
+        if re.fullmatch(r"(?:play|resume)", text):
+            return ("media_focus", control_media_focus("play"))
+        if re.fullmatch(r"pause", text):
+            return ("media_focus", control_media_focus("pause"))
+        if re.fullmatch(r"(?:play pause|toggle playback|toggle media)", text):
             return ("media_focus", control_media_focus("play_pause"))
         if re.fullmatch(r"(?:next|next track|next song|skip|skip track|skip song)", text):
             return ("media_focus", control_media_focus("next_track"))

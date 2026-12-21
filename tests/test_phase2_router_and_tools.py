@@ -673,3 +673,68 @@ def test_model_created_confirmation_uses_short_question_and_silence_cancels(
     assert cancel is not None and cancel.result["action"] == "confirmation_cancelled"
     assert gate.get_active() is None
 
+
+def test_media_play_and_pause_check_playback_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.router import fast_path as fp_mod
+    from backend.system_tools import media_focus as mf_mod
+
+    sent_keys: list[int] = []
+    state = {"status": "paused"}
+    monkeypatch.setattr(mf_mod, "_get_media_playback_status", lambda: state["status"])
+    monkeypatch.setattr(mf_mod, "_send_virtual_key", lambda vk: sent_keys.append(vk))
+
+    # "pause" while paused does nothing
+    res_p1 = mf_mod.control_media_focus("pause")
+    assert res_p1["status"] == "ok" and res_p1["data"]["key_sent"] is False
+    assert sent_keys == []
+
+    # "pause" while no session exists does nothing
+    state["status"] = "none"
+    res_p2 = mf_mod.control_media_focus("pause")
+    assert res_p2["status"] == "unsupported" and res_p2["data"]["key_sent"] is False
+    assert sent_keys == []
+
+    # "pause" while playing sends toggle key
+    state["status"] = "playing"
+    res_p3 = mf_mod.control_media_focus("pause")
+    assert res_p3["status"] == "ok" and res_p3["data"]["key_sent"] is True
+    assert sent_keys == [mf_mod.VK_MEDIA_PLAY_PAUSE]
+
+    # "play" while playing does nothing
+    sent_keys.clear()
+    res_pl1 = mf_mod.control_media_focus("play")
+    assert res_pl1["status"] == "ok" and res_pl1["data"]["key_sent"] is False
+    assert sent_keys == []
+
+    # "play" while paused sends toggle key
+    state["status"] = "paused"
+    res_pl2 = mf_mod.control_media_focus("play")
+    assert res_pl2["status"] == "ok" and res_pl2["data"]["key_sent"] is True
+    assert sent_keys == [mf_mod.VK_MEDIA_PLAY_PAUSE]
+
+    # "play_pause" still toggles unconditionally
+    sent_keys.clear()
+    state["status"] = "none"
+    res_t = mf_mod.control_media_focus("play_pause")
+    assert res_t["status"] == "ok"
+    assert sent_keys == [mf_mod.VK_MEDIA_PLAY_PAUSE]
+
+    # Fast-path routes play, pause, and play pause distinctly
+    routed_actions: list[str] = []
+    monkeypatch.setattr(
+        fp_mod,
+        "control_media_focus",
+        lambda act, _python_confirmed=False: (
+            routed_actions.append(act)
+            or {"status": "ok", "action": f"media_{act}", "message": act, "data": {}}
+        ),
+    )
+    repo = JarvisRepository(tmp_path / "jarvis_media.db")
+    router = FastPathRouter(repository=repo, confirmation_gate=ConfirmationGate())
+    router.route("play")
+    router.route("pause")
+    router.route("play pause")
+    assert routed_actions == ["play", "pause", "play_pause"]

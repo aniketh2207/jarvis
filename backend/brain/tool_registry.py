@@ -83,7 +83,7 @@ def build_gemini_tool_declarations(
         types.FunctionDeclaration(
             name="control_media_focus",
             description=(
-                "Send Win32 virtual media keys (play_pause, next_track, prev_track, stop_media), "
+                "Send Win32 virtual media keys (play, pause, play_pause, next_track, prev_track, stop_media), "
                 "toggle focus_assist, or request confirmation-gated lock_screen."
             ),
             parameters_json_schema={
@@ -92,6 +92,8 @@ def build_gemini_tool_declarations(
                     "action": {
                         "type": "string",
                         "enum": [
+                            "play",
+                            "pause",
                             "play_pause",
                             "next_track",
                             "prev_track",

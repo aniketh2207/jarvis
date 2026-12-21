@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import subprocess
 import sys
 from typing import Any
 
@@ -14,6 +15,23 @@ VK_MEDIA_STOP = 0xB2
 VK_MEDIA_PLAY_PAUSE = 0xB3
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+# Static, zero-input WinRT query for the active Windows media transport session status.
+_SMTC_STATUS_SCRIPT = (
+    "Add-Type -AssemblyName System.Runtime.WindowsRuntime; "
+    "$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | "
+    "Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 "
+    "-and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]; "
+    "function Await($t, $rt) { "
+    "$nt = $asTaskGeneric.MakeGenericMethod($rt).Invoke($null, @($t)); "
+    "$nt.Wait(2000) | Out-Null; $nt.Result }; "
+    "$mt = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, "
+    "Windows.Media.Control, ContentType=WindowsRuntime]; "
+    "$mgr = Await ($mt::RequestAsync()) $mt; "
+    "$s = $mgr.GetCurrentSession(); "
+    "if ($null -eq $s) { 'NONE' } else { $s.GetPlaybackInfo().PlaybackStatus.ToString() }"
+)
 
 _MEDIA_KEYS = {
     "play_pause": (VK_MEDIA_PLAY_PAUSE, "Toggled media playback, sir."),
@@ -32,6 +50,31 @@ def _send_virtual_key(vk_code: int) -> None:
     user32 = ctypes.windll.user32
     user32.keybd_event(vk_code, 0, KEYEVENTF_EXTENDEDKEY, 0)
     user32.keybd_event(vk_code, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0)
+
+
+def _get_media_playback_status() -> str | None:
+    """Query the current Windows SMTC playback status via built-in WinRT (no extra dependency).
+
+    Returns lowercase status (e.g. 'playing', 'paused', 'stopped', 'closed'), 'none' if no
+    session exists, or None if querying SMTC is unavailable on this platform/environment.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", _SMTC_STATUS_SCRIPT],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            check=False,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        if proc.returncode != 0:
+            return None
+        lines = [line.strip().lower() for line in proc.stdout.splitlines() if line.strip()]
+        return lines[-1] if lines else None
+    except Exception:
+        return None
 
 
 def _toggle_focus_assist_or_unsupported() -> dict[str, Any]:
@@ -62,6 +105,77 @@ def control_media_focus(
 ) -> dict[str, Any]:
     """Execute Win32 media keys, confirmation-gated lock screen, or Focus Assist toggle."""
     act = action.strip().lower()
+
+    if act in ("play", "pause"):
+        playback_status = _get_media_playback_status()
+        if act == "pause":
+            if playback_status in ("paused", "stopped", "closed"):
+                return make_result(
+                    "ok",
+                    "media_pause",
+                    "Media is already paused, sir.",
+                    {"playback_status": playback_status, "key_sent": False},
+                )
+            if playback_status in ("none", None):
+                return make_result(
+                    "unsupported",
+                    "media_pause",
+                    "Could not confirm an active playing media session to pause.",
+                    {"playback_status": playback_status, "key_sent": False},
+                )
+            try:
+                _send_virtual_key(VK_MEDIA_PLAY_PAUSE)
+                return make_result(
+                    "ok",
+                    "media_pause",
+                    "Paused media playback, sir.",
+                    {
+                        "virtual_key": hex(VK_MEDIA_PLAY_PAUSE),
+                        "playback_status": playback_status,
+                        "key_sent": True,
+                    },
+                )
+            except Exception as exc:
+                return make_result(
+                    "error",
+                    "media_pause",
+                    f"Failed to send pause key: {exc}",
+                    {"exception": type(exc).__name__},
+                )
+        # act == "play"
+        if playback_status == "playing":
+            return make_result(
+                "ok",
+                "media_play",
+                "Media is already playing, sir.",
+                {"playback_status": playback_status, "key_sent": False},
+            )
+        if playback_status == "none":
+            return make_result(
+                "unsupported",
+                "media_play",
+                "No active Windows media session found to play.",
+                {"playback_status": playback_status, "key_sent": False},
+            )
+        try:
+            _send_virtual_key(VK_MEDIA_PLAY_PAUSE)
+            return make_result(
+                "ok",
+                "media_play",
+                "Resumed media playback, sir.",
+                {
+                    "virtual_key": hex(VK_MEDIA_PLAY_PAUSE),
+                    "playback_status": playback_status,
+                    "key_sent": True,
+                },
+            )
+        except Exception as exc:
+            return make_result(
+                "error",
+                "media_play",
+                f"Failed to send play key: {exc}",
+                {"exception": type(exc).__name__},
+            )
 
     if act in _MEDIA_KEYS:
         vk_code, spoken_msg = _MEDIA_KEYS[act]
