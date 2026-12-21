@@ -1,5 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  DrawerRecentItem,
+  DrawerTelemetry,
+  HudDrawer,
+} from "./components/HudDrawer";
 import { OrbState, UltronJarvisSphere } from "./components/UltronJarvisSphere";
 
 interface StateEvent {
@@ -15,26 +20,8 @@ interface AudioLevelEvent {
   source?: string;
 }
 
-interface TelemetryEvent {
+interface TelemetryEvent extends DrawerTelemetry {
   type: "telemetry";
-  cpu_percent: number;
-  ram_percent: number;
-  ram_used_gb: number;
-  ram_total_gb: number;
-  gpu_percent?: number | null;
-  vram_percent?: number | null;
-  vram_used_gb?: number | null;
-  vram_total_gb?: number | null;
-  disk_percent: number;
-  disk_free_gb: number;
-  battery_percent: number | null;
-  power_plugged: boolean | null;
-  vertex_today: number;
-  vertex_daily_cap: number;
-  monthly_cost_inr: number;
-  chirp_remaining: number;
-  chirp_limit: number;
-  total_commands: number;
 }
 
 interface ToastEvent {
@@ -50,18 +37,9 @@ interface ToastEvent {
   timestamp?: string;
 }
 
-interface RecentInteraction {
-  id: number;
-  raw_transcript: string;
-  route: string;
-  tool_name: string | null;
-  status: string;
-  latency_ms: number;
-}
-
 interface RecentEvent {
   type: "recent";
-  items: RecentInteraction[];
+  items: DrawerRecentItem[];
 }
 
 interface HudRegion {
@@ -78,7 +56,6 @@ const WS_URL =
 const BASE_SPHERE_SIZE = 240;
 const MIN_HUD_SCALE = 0.5;
 const MAX_HUD_SCALE = 1.8;
-const SCALE_PRESETS = [0.7, 1.0, 1.3, 1.6];
 
 const clampHudScale = (s: number) =>
   Math.round(Math.min(MAX_HUD_SCALE, Math.max(MIN_HUD_SCALE, s)) * 100) / 100;
@@ -103,9 +80,10 @@ export default function App() {
   const [connected, setConnected] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
   const [expanded, setExpanded] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<ToastEvent | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetryEvent | null>(null);
-  const [recent, setRecent] = useState<RecentInteraction[]>([]);
+  const [recent, setRecent] = useState<DrawerRecentItem[]>([]);
   const [hudScale, setHudScale] = useState<number>(1.0);
 
   const hudScaleRef = useRef<number>(1.0);
@@ -152,7 +130,7 @@ export default function App() {
     if (regions.length > 0) {
       invoke("set_hud_regions", { regions }).catch(() => {});
     }
-  }, [expanded]);
+  }, [expanded, recent, settingsOpen]);
 
   useEffect(() => {
     invoke<number>("get_hud_scale")
@@ -195,7 +173,7 @@ export default function App() {
       window.clearTimeout(id);
       window.removeEventListener("resize", syncInteractiveRegions);
     };
-  }, [expanded, toast, telemetry, hudScale, syncInteractiveRegions]);
+  }, [expanded, settingsOpen, recent, toast, telemetry, hudScale, syncInteractiveRegions]);
 
   useEffect(() => {
     let closedByCleanup = false;
@@ -289,132 +267,14 @@ export default function App() {
       {/* Left floating glass channel: expandable diagnostics & ephemeral speech callout */}
       <div className="holo-left">
         {expanded && (
-          <div ref={drawerRef} className="ultron-drawer">
-            <div className="drawer-head">
-              <span className="drawer-title">J.A.R.V.I.S. // NEURAL TELEMETRY</span>
-              <span className="drawer-sub">
-                VTX {telemetry?.vertex_today ?? 0}/{telemetry?.vertex_daily_cap ?? 100} · ₹
-                {(telemetry?.monthly_cost_inr ?? 0).toFixed(3)}
-              </span>
-            </div>
-
-            <div className="metric-bars">
-              <div className="m-row">
-                <span className="m-lbl">CPU</span>
-                <div className="m-track">
-                  <div
-                    className="m-fill"
-                    style={{ width: `${Math.min(100, telemetry?.cpu_percent ?? 0)}%` }}
-                  />
-                </div>
-                <span className="m-val">{(telemetry?.cpu_percent ?? 0).toFixed(0)}%</span>
-              </div>
-
-              <div className="m-row">
-                <span className="m-lbl">RAM</span>
-                <div className="m-track">
-                  <div
-                    className="m-fill"
-                    style={{ width: `${Math.min(100, telemetry?.ram_percent ?? 0)}%` }}
-                  />
-                </div>
-                <span className="m-val">
-                  {telemetry ? `${telemetry.ram_used_gb}/${telemetry.ram_total_gb}G` : "--"}
-                </span>
-              </div>
-
-              <div className="m-row">
-                <span className="m-lbl">VRAM</span>
-                <div className="m-track">
-                  <div
-                    className="m-fill"
-                    style={{ width: `${Math.min(100, telemetry?.vram_percent ?? 0)}%` }}
-                  />
-                </div>
-                <span className="m-val">
-                  {telemetry?.vram_used_gb !== null &&
-                  telemetry?.vram_used_gb !== undefined &&
-                  telemetry?.vram_total_gb !== null &&
-                  telemetry?.vram_total_gb !== undefined
-                    ? `${telemetry.vram_used_gb.toFixed(1)}/${telemetry.vram_total_gb.toFixed(0)}G`
-                    : "--"}
-                </span>
-              </div>
-
-              <div className="m-row">
-                <span className="m-lbl">DISK</span>
-                <div className="m-track">
-                  <div
-                    className="m-fill"
-                    style={{ width: `${Math.min(100, telemetry?.disk_percent ?? 0)}%` }}
-                  />
-                </div>
-                <span className="m-val">
-                  {telemetry ? `${telemetry.disk_free_gb}G` : "--"}
-                </span>
-              </div>
-
-              <div className="m-row">
-                <span className="m-lbl">PWR</span>
-                <div className="m-track">
-                  <div
-                    className="m-fill"
-                    style={{ width: `${Math.min(100, telemetry?.battery_percent ?? 100)}%` }}
-                  />
-                </div>
-                <span className="m-val">
-                  {telemetry?.battery_percent !== null && telemetry?.battery_percent !== undefined
-                    ? `${telemetry.battery_percent.toFixed(0)}%`
-                    : "AC"}
-                </span>
-              </div>
-            </div>
-
-            <div className="drawer-size-row">
-              <span className="m-lbl">HUD</span>
-              <div className="drawer-size-presets">
-                {SCALE_PRESETS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    className={`micro-btn ${Math.abs(hudScale - preset) < 0.03 ? "active" : ""}`}
-                    onClick={() => applyHudScale(preset)}
-                  >
-                    {Math.round(preset * 100)}%
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="drawer-foot">
-              <span>
-                CHIRP FREE:{" "}
-                {telemetry ? telemetry.chirp_remaining.toLocaleString() : "1,000,000"}
-              </span>
-              <button
-                type="button"
-                className="micro-btn"
-                onClick={() => invoke("reset_hud_position").catch(() => {})}
-                title="Reset HUD to default position"
-              >
-                RESET POS
-              </button>
-            </div>
-
-            {recent.length > 0 && (
-              <div className="drawer-recent">
-                {recent.map((item) => (
-                  <div key={item.id} className="r-line">
-                    <span className={`r-dot dot-${item.status}`} />
-                    <span className="r-txt">{item.raw_transcript}</span>
-                    <span className="r-rt">
-                      {item.route === "local_fast_path" ? "LOCAL" : "VERTEX"}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <HudDrawer
+            drawerRef={drawerRef}
+            telemetry={telemetry}
+            recent={recent}
+            settingsOpen={settingsOpen}
+            onToggleSettings={() => setSettingsOpen((v) => !v)}
+            onResetPosition={() => invoke("reset_hud_position").catch(() => {})}
+          />
         )}
 
         {toast && (

@@ -245,20 +245,26 @@ body,
   overflow: hidden;
 }
 
-/* Diagnostics Drawer */
+/* Expanded Command & Status Drawer (T11) */
 .ultron-drawer {
   width: 100%;
-  max-width: clamp(140px, 36vw, 390px);
+  max-width: min(100%, 390px);
   max-height: calc(100vh - 24px);
   overflow-y: auto;
-  padding: 10px 12px;
+  padding: 12px 14px;
   box-sizing: border-box;
+  font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", sans-serif;
+  font-size: 12px;
+  color: #fff4cc;
   background: var(--holo-bg);
   border: 1px solid var(--gold-border);
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.6), inset 0 0 18px rgba(255, 175, 40, 0.08);
   clip-path: polygon(11px 0, 100% 0, 100% calc(100% - 11px), calc(100% - 11px) 100%, 0 100%, 0 11px);
   backdrop-filter: blur(10px);
   animation: holoFade 180ms ease-out;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .drawer-head {
@@ -266,132 +272,219 @@ body,
   justify-content: space-between;
   align-items: center;
   border-bottom: 1px solid rgba(255, 190, 46, 0.24);
-  padding-bottom: 5px;
-  margin-bottom: 7px;
+  padding-bottom: 6px;
 }
 
 .drawer-title {
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: #ffbe2e;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--gold-core);
 }
 
-.drawer-sub {
-  font-size: 9px;
-  color: #fde68a;
+.drawer-toggle {
+  border: 1px solid rgba(255, 190, 46, 0.38);
+  background: rgba(255, 190, 46, 0.12);
+  color: #fff4cc;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  cursor: pointer;
 }
 
-.metric-bars {
+.drawer-toggle:hover,
+.drawer-toggle.active {
+  background: rgba(255, 190, 46, 0.28);
+  border-color: rgba(255, 224, 130, 0.8);
+}
+
+.drawer-latest {
   display: flex;
   flex-direction: column;
   gap: 5px;
 }
 
-.m-row {
-  display: grid;
-  grid-template-columns: 32px 1fr 58px;
-  align-items: center;
-  gap: 7px;
-  font-size: 9px;
+.latest-transcript {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: #fff9e6;
+  overflow-wrap: anywhere;
 }
 
-.m-lbl {
-  color: #fcd34d;
-  font-weight: 700;
-}
-
-.m-track {
-  height: 5px;
-  background: rgba(255, 190, 46, 0.12);
-  border: 1px solid rgba(255, 190, 46, 0.25);
-  overflow: hidden;
-}
-
-.m-fill {
-  height: 100%;
-  background: linear-gradient(90deg, #ff8800, #ffd76a);
-  transition: width 240ms ease;
-}
-
-.m-val {
-  text-align: right;
-  color: #fff4cc;
-  font-weight: 700;
-}
-
-.drawer-size-row {
+.latest-meta {
   display: flex;
-  justify-content: space-between;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin-top: 7px;
-  padding-top: 6px;
-  border-top: 1px solid rgba(255, 190, 46, 0.18);
-  font-size: 9px;
-}
-
-.drawer-size-presets {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-
-.drawer-foot {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-top: 7px;
-  padding-top: 6px;
-  border-top: 1px solid rgba(255, 190, 46, 0.18);
-  font-size: 9px;
+  font-size: 11px;
   color: #fde68a;
 }
 
+.meta-chip {
+  padding: 1px 6px;
+  background: rgba(255, 190, 46, 0.12);
+  border: 1px solid rgba(255, 190, 46, 0.28);
+  font-size: 11px;
+  color: #ffe8a3;
+}
+
+.meta-num {
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 11px;
+  color: #fde68a;
+}
+
+.meta-status {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tone-ok {
+  color: #ffbe2e;
+}
+
+.tone-warning {
+  color: #ff8800;
+}
+
+.tone-error {
+  color: #ff5a4f;
+}
+
+.drawer-empty {
+  font-size: 13px;
+  color: #fde68a;
+  padding: 6px 0;
+}
+
 .drawer-recent {
-  margin-top: 6px;
-  padding-top: 5px;
-  border-top: 1px dashed rgba(255, 190, 46, 0.2);
+  padding-top: 6px;
+  border-top: 1px dashed rgba(255, 190, 46, 0.22);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .r-line {
   display: flex;
   align-items: center;
-  gap: 5px;
-  font-size: 9px;
+  gap: 6px;
+  font-size: 11px;
   color: #fef3c7;
+  min-width: 0;
 }
 
-.r-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: #ffbe2e;
+.r-icon {
+  width: 12px;
+  text-align: center;
+  font-weight: 700;
   flex-shrink: 0;
-}
-
-.r-dot.dot-error {
-  background: #ff3b5c;
-}
-
-.r-dot.dot-unsupported {
-  background: #38bdf8;
 }
 
 .r-txt {
   flex: 1;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .r-rt {
-  font-size: 8px;
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 11px;
   color: #fbbf24;
+  flex-shrink: 0;
+}
+
+.drawer-alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  background: rgba(255, 136, 0, 0.08);
+  border: 1px solid rgba(255, 136, 0, 0.35);
+}
+
+.alert-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.drawer-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 190, 46, 0.2);
+}
+
+.metric-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.metric-lbl {
+  font-size: 11px;
+  color: #fcd34d;
+}
+
+.metric-num {
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff4cc;
+  white-space: nowrap;
+}
+
+.drawer-settings {
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 190, 46, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.setting-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.setting-lbl {
+  color: #fde68a;
+}
+
+.setting-val {
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 11px;
+  color: #fff4cc;
+}
+
+.drawer-reset-btn {
+  align-self: flex-start;
+  margin-top: 3px;
+  border: 1px solid rgba(255, 190, 46, 0.38);
+  background: rgba(255, 190, 46, 0.12);
+  color: #fff4cc;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+
+.drawer-reset-btn:hover {
+  background: rgba(255, 190, 46, 0.28);
 }
 
 @keyframes holoFade {
