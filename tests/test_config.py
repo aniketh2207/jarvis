@@ -31,6 +31,7 @@ def test_load_settings_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
         "HUD_WS_PORT",
         "SPEECH_START_TIMEOUT_S",
         "TRANSCRIPT_RETENTION_DAYS",
+        "BARGE_IN_ENABLED",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -53,6 +54,7 @@ def test_load_settings_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
     assert settings.hud_ws_host == "127.0.0.1"
     assert settings.hud_ws_port == 8765
     assert settings.transcript_retention_days == 30
+    assert settings.barge_in_enabled is True
     assert settings.chirp_free_tier_chars_per_month == CHIRP_FREE_TIER_CHARS_PER_MONTH
 
 
@@ -136,3 +138,11 @@ def test_wake_word_session_default_speech_start_timeout() -> None:
 
     sig = inspect.signature(WakeWordSession.__init__)
     assert sig.parameters["speech_start_timeout_s"].default == 2.5
+
+
+def test_barge_in_enabled_flag_parsing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("BARGE_IN_ENABLED", "false")
+    assert load_settings(env_path=tmp_path / "nonexistent.env").barge_in_enabled is False
+    monkeypatch.setenv("BARGE_IN_ENABLED", "maybe")
+    with pytest.raises(ValueError, match="BARGE_IN_ENABLED"):
+        load_settings(env_path=tmp_path / "nonexistent.env")

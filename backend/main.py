@@ -107,19 +107,17 @@ def _speak_with_hud(
     interaction_id: int | None,
     mic_stream: SingleAudioStream | None,
     hud: HudEventBroadcaster | None,
+    barge_in_factory: Any = None,
 ) -> Any:
+    kwargs: dict[str, Any] = {
+        "interaction_id": interaction_id,
+        "mic_stream": mic_stream,
+    }
     if hud is not None:
-        return tts.speak(
-            text,
-            interaction_id=interaction_id,
-            mic_stream=mic_stream,
-            on_level=lambda lvl: hud.emit_audio_level(lvl, source="tts"),
-        )
-    return tts.speak(
-        text,
-        interaction_id=interaction_id,
-        mic_stream=mic_stream,
-    )
+        kwargs["on_level"] = lambda lvl: hud.emit_audio_level(lvl, source="tts")
+    if barge_in_factory is not None:
+        kwargs["barge_in_factory"] = barge_in_factory
+    return tts.speak(text, **kwargs)
 
 
 def process_transcript(
@@ -134,8 +132,12 @@ def process_transcript(
     include_salutation: bool = True,
     fast_path: FastPathRouter | None = None,
     hud: HudEventBroadcaster | None = None,
-) -> None:
-    """Route transcript through confirmation gate, Fast-Path (₹0), or Vertex AI + TTS."""
+    barge_in_factory: Any = None,
+) -> bool:
+    """Route transcript through confirmation gate, Fast-Path (₹0), or Vertex AI + TTS.
+
+    Returns True if spoken playback was interrupted via wake-word barge-in.
+    """
     confirmation_active = (
         fast_path is not None and fast_path.confirmation_gate.get_active() is not None
     )
@@ -152,7 +154,7 @@ def process_transcript(
                 mic_stream=mic_stream,
                 hud=hud,
             )
-            return
+            return False
 
     # Tier 1: Local Fast-Path Router (₹0, <50 ms)
     if fast_path is not None:
@@ -186,6 +188,7 @@ def process_transcript(
                     interaction_id=interaction_id,
                     mic_stream=mic_stream,
                     hud=hud,
+                    barge_in_factory=barge_in_factory,
                 )
             except Exception as exc:
                 if mic_stream is not None:
@@ -219,7 +222,8 @@ def process_transcript(
                     f"[WAKE: {wake_label}] -> [TRANSCRIPT: {transcript!r}] -> "
                     f"[ROUTE: local_fast_path ({fp_match.tool_name})] -> [TTS ERROR: {tts_err}]"
                 )
-                return
+                return False
+            was_interrupted = bool(getattr(tts_res, "interrupted", False))
             total_ms = stt_ms + fp_match.latency_ms + tts_res.first_audio_ms
             repo.update_interaction(
                 interaction_id,
@@ -239,11 +243,12 @@ def process_transcript(
                 latency_ms=total_ms,
             )
             _emit_state(hud, "idle", "Standing by")
+            interrupt_tag = " [INTERRUPTED]" if was_interrupted else ""
             print(
                 f"[WAKE: {wake_label}] -> "
                 f"[TRANSCRIPT: {transcript!r}] -> "
                 f"[ROUTE: local_fast_path ({fp_match.tool_name}, status={status})] -> "
-                f"[RESPONSE: {spoken_msg!r}] -> "
+                f"[RESPONSE: {spoken_msg!r}]{interrupt_tag} -> "
                 f"[LATENCY {total_ms:.0f} ms (stt={stt_ms:.0f}ms, "
                 f"router={fp_match.latency_ms:.1f}ms, tts_first_audio={tts_res.first_audio_ms:.0f}ms)] -> "
                 f"[COST ₹{tts_res.cost_inr:.4f}]"
@@ -252,7 +257,7 @@ def process_transcript(
                 f"  Chirp 3: HD chars={tts_res.chars_used} "
                 f"(monthly remaining: {tts_res.free_tier_remaining:,} / {tts.free_tier_limit:,})"
             )
-            return
+            return was_interrupted
 
         # If a longer non-fast-path reply cancelled a pending confirmation, still honor local dismissals
         if confirmation_active:
@@ -267,7 +272,7 @@ def process_transcript(
                     mic_stream=mic_stream,
                     hud=hud,
                 )
-                return
+                return False
 
     # Tier 2: Vertex AI Smart Path
     prev_pending = (
@@ -310,7 +315,9 @@ def process_transcript(
             interaction_id=interaction_id,
             mic_stream=mic_stream,
             hud=hud,
+            barge_in_factory=barge_in_factory,
         )
+        was_interrupted = bool(getattr(tts_res, "interrupted", False))
         response_latency_ms = stt_ms + brain_resp.latency_ms + tts_res.first_audio_ms
         total_cost_inr = brain_resp.cost_inr + tts_res.cost_inr
         tools_label = ",".join(brain_resp.tool_names) if brain_resp.tool_names else None
@@ -336,11 +343,12 @@ def process_transcript(
         _emit_state(hud, "idle", "Standing by")
 
         route_tag = f"{route} ({tools_label})" if tools_label else route
+        interrupt_tag = " [INTERRUPTED]" if was_interrupted else ""
         print(
             f"[WAKE: {wake_label}] -> "
             f"[TRANSCRIPT: {transcript!r}] -> "
             f"[ROUTE: {route_tag}] -> "
-            f"[RESPONSE: {spoken_text!r}] -> "
+            f"[RESPONSE: {spoken_text!r}]{interrupt_tag} -> "
             f"[LATENCY {response_latency_ms:.0f} ms "
             f"(stt={stt_ms:.0f}ms, brain={brain_resp.latency_ms:.0f}ms, "
             f"tts_first_audio={tts_res.first_audio_ms:.0f}ms)] -> "
@@ -353,6 +361,7 @@ def process_transcript(
             f"(monthly remaining: {tts_res.free_tier_remaining:,} / "
             f"{tts.free_tier_limit:,})"
         )
+        return was_interrupted
     except DailyCapExceededError as exc:
         err_msg = str(exc)
         repo.update_interaction(
@@ -380,6 +389,7 @@ def process_transcript(
         except Exception:
             pass
         _emit_state(hud, "idle", "Standing by")
+        return False
     except Exception as exc:
         if mic_stream is not None:
             mic_stream.unmute_input()
@@ -418,6 +428,7 @@ def process_transcript(
                 if mic_stream is not None:
                     mic_stream.unmute_input()
         _emit_state(hud, "idle", "Standing by")
+        return False
 
 
 DISMISSAL_PHRASES = frozenset({
@@ -914,6 +925,16 @@ def run_voice_loop(
             max_utterance_seconds=settings.max_utterance_seconds,
             speech_start_timeout_s=settings.speech_start_timeout_s,
         )
+        barge_in_factory = (
+            (
+                lambda cancel_ev, level_fn: wake_session.start_barge_in_monitor(
+                    cancel_ev,
+                    tts_level_getter=level_fn,
+                )
+            )
+            if (settings.barge_in_enabled and hasattr(wake_session, "start_barge_in_monitor"))
+            else None
+        )
         wake_phrase = '"Jarvis"' if "porcupine" in wake_session.engine_name else '"Hey Jarvis"'
         print(
             f"Jarvis Phase 1 ready | wake_engine={wake_session.engine_name} "
@@ -970,6 +991,7 @@ def run_voice_loop(
                 mic_level_cb = (
                     (lambda lvl: hud.emit_audio_level(lvl, source="mic")) if hud is not None else None
                 )
+                was_interrupted = False
                 try:
                     _emit_state(hud, "listening", "Listening...")
                     audio_f32 = wake_session.capture_utterance(
@@ -1013,7 +1035,7 @@ def run_voice_loop(
                                 continue
 
                         turns += 1
-                        process_transcript(
+                        was_interrupted = process_transcript(
                             transcript=transcript,
                             stt_ms=stt_ms,
                             wake_label=wake_session.engine_name,
@@ -1024,6 +1046,7 @@ def run_voice_loop(
                             include_salutation=cooldown.should_greet(),
                             fast_path=fast_path,
                             hud=hud,
+                            barge_in_factory=barge_in_factory,
                         )
                         cooldown.mark_used()
                 except stream_errors as exc:
@@ -1035,13 +1058,13 @@ def run_voice_loop(
                     _handle_turn_error(exc, label="wake-turn")
                     continue
 
-                # Multi-turn follow-up window (up to 8s for pending confirmation; ₹0 while silent)
+                # Multi-turn follow-up window (up to 8s for pending confirmation; immediate on barge-in)
                 while max_turns <= 0 or turns < max_turns:
                     awaiting_confirm = (
                         fast_path is not None
                         and fast_path.confirmation_gate.get_active() is not None
                     )
-                    if not awaiting_confirm and settings.follow_up_window_s <= 0:
+                    if not was_interrupted and not awaiting_confirm and settings.follow_up_window_s <= 0:
                         break
                     if stop_fn is not None and stop_fn():
                         if awaiting_confirm and fast_path is not None:
@@ -1049,7 +1072,8 @@ def run_voice_loop(
                         break
                     try:
                         just_interrupted = was_interrupted
-                                listen_timeout_s = (
+                        was_interrupted = False
+                        listen_timeout_s = (
                             CONFIRMATION_TIMEOUT_S
                             if awaiting_confirm
                             else (
@@ -1135,7 +1159,7 @@ def run_voice_loop(
                                 break
 
                         turns += 1
-                        process_transcript(
+                        was_interrupted = process_transcript(
                             transcript=followup_text,
                             stt_ms=followup_stt_ms,
                             wake_label="follow-up",
@@ -1146,6 +1170,7 @@ def run_voice_loop(
                             include_salutation=False,
                             fast_path=fast_path,
                             hud=hud,
+                            barge_in_factory=barge_in_factory,
                         )
                         cooldown.mark_used()
                     except stream_errors as exc:

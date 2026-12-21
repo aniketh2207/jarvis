@@ -39,8 +39,14 @@ class SingleAudioStream:
         self._frame_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=300)
         self._stream: sd.InputStream | None = None
         self._muted = False
+        self._wake_only = False
         self.overflow_count = 0
         self.dropped_frames = 0
+
+    @property
+    def wake_only_mode(self) -> bool:
+        """True while only wake-word frames are queued (pre-roll ring buffer stays empty)."""
+        return self._wake_only
 
     def _callback(
         self,
@@ -56,7 +62,7 @@ class SingleAudioStream:
 
         pcm = np.asarray(indata[:, 0], dtype=np.int16).copy()
         n = int(pcm.shape[0])
-        if n > 0:
+        if n > 0 and not self._wake_only:
             with self._ring_lock:
                 cap = self._ring_capacity
                 if n >= cap:
@@ -128,13 +134,27 @@ class SingleAudioStream:
 
     def mute_input(self) -> None:
         """Temporarily discard mic input (e.g. during chime/TTS playback) without closing stream."""
+        self._wake_only = False
         self._muted = True
         self.clear_buffers()
 
     def unmute_input(self) -> None:
         """Resume buffering mic input cleanly after playback completes."""
+        self._wake_only = False
         self.clear_buffers()
         self._muted = False
+
+    def enable_wake_only(self) -> None:
+        """Queue frames solely for barge-in wake-word detection without filling the STT ring buffer."""
+        self.clear_buffers()
+        self._wake_only = True
+        self._muted = False
+
+    def disable_wake_only(self, *, keep_muted: bool = True) -> None:
+        """Leave wake-only mode and discard any queued speaker-bleed frames."""
+        self._wake_only = False
+        self._muted = keep_muted
+        self.clear_buffers()
 
     def clear_buffers(self) -> None:
         """Discard any buffered raw PCM frames from RAM immediately."""

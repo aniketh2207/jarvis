@@ -1007,3 +1007,294 @@ def test_voice_loop_stream_failure_backoff_reports_not_alive(
     assert hud.voice_loop_alive is False
     assert "5 reopen attempts" in (hud.voice_loop_error or "")
 
+
+def test_stream_wake_only_mode_skips_ring_buffer() -> None:
+    stream = SingleAudioStream(sample_rate=16000, channels=1, frame_samples=480)
+    chunk = np.full((480, 1), 1000, dtype=np.int16)
+
+    stream.enable_wake_only()
+    assert stream.wake_only_mode is True
+    stream._callback(chunk, 480, None, 0)
+    assert stream.snapshot_ring().size == 0
+    frame = stream.read_frame(timeout=0.1)
+    assert frame is not None and frame.shape == (480,)
+
+    stream.disable_wake_only(keep_muted=True)
+    assert stream.wake_only_mode is False
+    assert stream._muted is True
+    assert stream.read_frame(timeout=0.05) is None
+
+
+def test_barge_in_monitor_gating_and_interrupt() -> None:
+    import threading
+    import time
+
+    from backend.audio.wake_word import BargeInMonitor
+
+    stream = SingleAudioStream(sample_rate=16000, channels=1, frame_samples=480)
+    scores = [0.95, 0.45, 0.80, 0.30, 0.85, 0.90]
+    idx = {"i": 0}
+
+    class _FakeScoreDetector:
+        name = "fake:hey_jarvis"
+        chunk_samples = 480
+        threshold = 0.30
+        last_score = 0.0
+
+        def predict_score(self, pcm_int16: np.ndarray) -> float:
+            val = scores[idx["i"]] if idx["i"] < len(scores) else 0.0
+            idx["i"] += 1
+            self.last_score = val
+            return val
+
+        def reset(self) -> None:
+            pass
+
+    fake_session = SimpleNamespace(
+        stream=stream,
+        detector=_FakeScoreDetector(),
+        noise_floor_rms=10.0,
+    )
+    cancel_ev = threading.Event()
+    tts_lvl = {"v": 0.8}  # effective threshold = min(0.95, 0.30 + 0.20 + 0.08) = 0.58
+
+    def _push() -> None:
+        stream._callback(np.full((480, 1), 500, dtype=np.int16), 480, None, 0)
+
+    with BargeInMonitor(
+        fake_session,  # type: ignore[arg-type]
+        cancel_ev,
+        tts_level_getter=lambda: tts_lvl["v"],
+        startup_blank_s=0.08,
+        threshold_boost=0.20,
+        required_hits=2,
+    ):
+        # 1. Spike during startup blanking window must NOT trigger
+        _push()
+        time.sleep(0.03)
+        assert not cancel_ev.is_set()
+
+        # Wait past blanking window
+        time.sleep(0.08)
+
+        # 2. Score 0.45 (< 0.58) -> no trigger
+        _push()
+        time.sleep(0.03)
+        assert not cancel_ev.is_set()
+
+        # 3. Single hit 0.80 followed by 0.30 -> resets streak, no trigger
+        _push()
+        time.sleep(0.03)
+        assert not cancel_ev.is_set()
+        _push()
+        time.sleep(0.03)
+        assert not cancel_ev.is_set()
+
+        # 4. Two consecutive hits (0.85, 0.90) -> triggers cancel_event
+        _push()
+        time.sleep(0.03)
+        assert not cancel_ev.is_set()
+        _push()
+        assert cancel_ev.wait(timeout=0.5) is True
+
+    assert stream.wake_only_mode is False
+    assert stream._muted is True
+
+
+def test_tts_streaming_stops_early_on_cancel_event_and_logs_cost(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+    import time
+
+    from backend.audio import tts as tts_mod
+
+    repo = JarvisRepository(tmp_path / "jarvis_barge_tts.db")
+    engine = tts_mod.ChirpTTS.__new__(tts_mod.ChirpTTS)
+    engine.repository = repo
+    engine.voice_name = "en-GB-Chirp3-HD-Charon"
+    engine.language_code = "en-GB"
+    engine.fx_rate_inr = 92.39
+    engine.free_tier_limit = 1_000_000
+    engine.timeout_s = 5.0
+
+    # Avoid sleeping 250ms in test
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    cancel_ev = threading.Event()
+    writes: list[int] = []
+    stream_cancelled = {"called": False}
+
+    class _FakeResponses:
+        def __init__(self) -> None:
+            self._count = 0
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            if self._count >= 10:
+                raise StopIteration
+            self._count += 1
+            return SimpleNamespace(audio_content=b"\x01\x00" * 1200)
+
+        def cancel(self) -> None:
+            stream_cancelled["called"] = True
+
+    class _FakeOutStream:
+        def __init__(self, **kw) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def write(self, data: bytes) -> None:
+            writes.append(len(data))
+            if len(writes) == 2:
+                cancel_ev.set()
+
+    fake_sd = SimpleNamespace(RawOutputStream=_FakeOutStream)
+    monkeypatch.setitem(__import__("sys").modules, "sounddevice", fake_sd)
+    engine._client = SimpleNamespace(streaming_synthesize=lambda **kw: _FakeResponses())
+    fallback_called: list[bool] = []
+    monkeypatch.setattr(engine, "_play_unary_fallback", lambda *a, **kw: fallback_called.append(True) or 0.0)
+
+    mic_stream = SingleAudioStream(sample_rate=16000, channels=1, frame_samples=480)
+    res = engine.speak(
+        "This is a long reply that should stop when interrupted.",
+        mic_stream=mic_stream,
+        cancel_event=cancel_ev,
+    )
+    assert res.interrupted is True
+    assert len(writes) == 2
+    assert stream_cancelled["called"] is True
+    assert fallback_called == []
+    assert repo.get_monthly_summary()["tts_calls"] == 1
+    assert mic_stream._muted is False
+
+
+def test_voice_loop_barge_in_immediately_captures_followup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import backend.main as main_mod
+    from backend.config import load_settings
+    from backend.daemon import HudEventBroadcaster
+    from backend.router.fast_path import FastPathRouter
+    from backend.system_tools.contracts import ConfirmationGate
+
+    monkeypatch.setenv("FOLLOW_UP_WINDOW_S", "0")
+    monkeypatch.setenv("BARGE_IN_ENABLED", "true")
+    settings = load_settings(env_path=tmp_path / "nonexistent.env")
+    repo = JarvisRepository(tmp_path / "jarvis_barge_loop.db")
+    hud = HudEventBroadcaster()
+
+    fake_sd = SimpleNamespace(
+        PortAudioError=type("PortAudioError", (Exception,), {}),
+        default=SimpleNamespace(device=(0, 0)),
+        query_devices=lambda *a, **kw: {"name": "Fake Mic"},
+    )
+    monkeypatch.setitem(__import__("sys").modules, "sounddevice", fake_sd)
+
+    capture_calls: list[tuple[bool, float | None]] = []
+    stt_texts = iter([("mute", 5.0), ("unmute", 5.0)])
+    speak_calls = {"n": 0}
+
+    class _FakeSTT:
+        def __init__(self, **kw) -> None:
+            pass
+
+        def warmup(self) -> None:
+            pass
+
+        def transcribe(self, audio):
+            return next(stt_texts)
+
+    class _FakeStream:
+        def __init__(self, **kw) -> None:
+            self._muted = False
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+        def mute_input(self) -> None:
+            self._muted = True
+
+        def unmute_input(self) -> None:
+            self._muted = False
+
+    wake_calls = {"n": 0}
+
+    class _FakeWake:
+        engine_name = "fake"
+
+        def __init__(self, stream, **kw) -> None:
+            self.stream = stream
+
+        def wait_for_wake_word(self, stop_check=None, debug=False, manual_trigger=None):
+            wake_calls["n"] += 1
+            return wake_calls["n"] == 1
+
+        def capture_utterance(self, debug=False, play_chime=True, speech_start_timeout_s=None, on_level=None):
+            capture_calls.append((play_chime, speech_start_timeout_s))
+            return np.ones(480, dtype=np.float32)
+
+        def start_barge_in_monitor(self, cancel_event, tts_level_getter=None, **kw):
+            import contextlib
+
+            return contextlib.nullcontext()
+
+        def close(self) -> None:
+            pass
+
+    class _InterruptingTTS:
+        free_tier_limit = 1_000_000
+
+        def warmup(self) -> None:
+            pass
+
+        def speak(self, text, interaction_id=None, mic_stream=None, on_level=None, barge_in_factory=None):
+            assert barge_in_factory is not None
+            speak_calls["n"] += 1
+            return SimpleNamespace(
+                chars_used=len(text),
+                free_tier_remaining=1_000_000 - len(text),
+                cost_inr=0.0,
+                first_audio_ms=5.0,
+                interrupted=(speak_calls["n"] == 1),
+            )
+
+    fp = FastPathRouter(repository=repo, confirmation_gate=ConfirmationGate())
+    monkeypatch.setattr(
+        "backend.router.fast_path.control_volume",
+        lambda op, level=None: {"status": "ok", "action": f"volume_{op}", "message": f"vol {op}", "data": {}},
+    )
+    monkeypatch.setattr(main_mod, "SpeechToText", _FakeSTT)
+    monkeypatch.setattr(main_mod, "SingleAudioStream", _FakeStream)
+    monkeypatch.setattr(main_mod, "WakeWordSession", _FakeWake)
+
+    brain = VertexBrainClient(
+        repository=repo,
+        circuit_breaker=DailyCircuitBreaker(repo, daily_cap=10),
+        client=_FakeGenAIClient("ok"),
+    )
+    rc = main_mod.run_voice_loop(
+        settings=settings,
+        repo=repo,
+        brain=brain,
+        tts=_InterruptingTTS(),  # type: ignore[arg-type]
+        fast_path=fp,
+        hud=hud,
+        max_turns=2,
+        stream_reopen_backoff_s=(0.0, 0.0, 0.0, 0.0, 0.0),
+    )
+    assert rc == 0
+    assert speak_calls["n"] == 2
+    assert capture_calls == [(True, None), (False, settings.speech_start_timeout_s)]

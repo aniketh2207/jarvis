@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections import deque
-from typing import Protocol
+from typing import Callable, Protocol
 
 import numpy as np
 import sounddevice as sd
@@ -17,6 +18,7 @@ logger = logging.getLogger(__name__)
 
 def play_wake_chime(sample_rate: int = 24000, blocking: bool = False) -> None:
     """Play a brief, non-blocking-safe local confirmation chime in memory."""
+
     t1 = np.linspace(0.0, 0.065, int(sample_rate * 0.065), endpoint=False, dtype=np.float32)
     t2 = np.linspace(0.0, 0.095, int(sample_rate * 0.095), endpoint=False, dtype=np.float32)
     fade1 = np.hanning(len(t1) * 2)[: len(t1)].astype(np.float32)
@@ -68,11 +70,16 @@ class _OpenWakeWordEngine:
             )
         self._cooldown_until = 0.0
 
-    def process_chunk(self, pcm_int16: np.ndarray) -> bool:
-        now = time.monotonic()
+    def predict_score(self, pcm_int16: np.ndarray) -> float:
+        """Return the raw Hey Jarvis wake-word score without triggering cooldown or reset."""
         scores = self._model.predict(pcm_int16)
         score = float(scores.get("hey_jarvis", 0.0))
         self.last_score = score
+        return score
+
+    def process_chunk(self, pcm_int16: np.ndarray) -> bool:
+        now = time.monotonic()
+        score = self.predict_score(pcm_int16)
         if now < self._cooldown_until:
             return False
         if score >= self.threshold:
@@ -361,5 +368,138 @@ class WakeWordSession:
             del acc
             self.stream.clear_buffers()
 
+    def start_barge_in_monitor(
+        self,
+        cancel_event: threading.Event,
+        tts_level_getter: Callable[[], float] | None = None,
+        *,
+        startup_blank_s: float = 0.30,
+        threshold_boost: float = 0.20,
+        required_hits: int = 2,
+    ) -> BargeInMonitor:
+        """Create a context manager that monitors only the wake-word engine during TTS."""
+        return BargeInMonitor(
+            self,
+            cancel_event,
+            tts_level_getter=tts_level_getter,
+            startup_blank_s=startup_blank_s,
+            threshold_boost=threshold_boost,
+            required_hits=required_hits,
+        )
+
     def close(self) -> None:
         self.detector.close()
+
+
+class BargeInMonitor:
+    """Runs only the wake-word engine on the single mic stream while TTS plays.
+
+    Reduces speaker self-triggers with:
+    - a startup blanking window (ignores initial chime/Bluetooth spike),
+    - an elevated threshold while speaking, raised further with real-time TTS RMS,
+    - consecutive-hit confirmation for score-based engines (openWakeWord), and
+    - wake-only stream mode so TTS audio never enters the STT pre-roll ring buffer.
+    """
+
+    def __init__(
+        self,
+        session: WakeWordSession,
+        cancel_event: threading.Event,
+        tts_level_getter: Callable[[], float] | None = None,
+        *,
+        startup_blank_s: float = 0.30,
+        threshold_boost: float = 0.20,
+        required_hits: int = 2,
+    ) -> None:
+        self.session = session
+        self.cancel_event = cancel_event
+        self.tts_level_getter = tts_level_getter
+        self.startup_blank_s = max(0.0, float(startup_blank_s))
+        self.threshold_boost = max(0.0, float(threshold_boost))
+        self.required_hits = max(1, int(required_hits))
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _run(self) -> None:
+        detector = self.session.detector
+        stream = self.session.stream
+        chunk_size = detector.chunk_samples
+        acc = np.empty(0, dtype=np.int16)
+        started_at = time.monotonic()
+        consecutive_hits = 0
+        has_score_api = callable(getattr(detector, "predict_score", None))
+        base_threshold = float(getattr(detector, "threshold", 0.30))
+
+        while not self._stop.is_set() and not self.cancel_event.is_set():
+            frame = stream.read_frame(timeout=0.05)
+            if frame is None:
+                continue
+
+            acc = np.concatenate([acc, frame]) if acc.size else frame
+            while acc.shape[0] >= chunk_size and not self._stop.is_set() and not self.cancel_event.is_set():
+                chunk = acc[:chunk_size]
+                acc = acc[chunk_size:]
+                wake_gain = min(8.0, max(1.0, 40.0 / max(self.session.noise_floor_rms, 5.0)))
+                wake_chunk = (
+                    np.clip(chunk.astype(np.float32) * wake_gain, -32767.0, 32767.0).astype(np.int16)
+                    if wake_gain > 1.05
+                    else chunk
+                )
+
+                elapsed = time.monotonic() - started_at
+                if has_score_api:
+                    score = float(detector.predict_score(wake_chunk))
+                    if elapsed < self.startup_blank_s:
+                        consecutive_hits = 0
+                        continue
+                    tts_lvl = (
+                        max(0.0, min(1.0, float(self.tts_level_getter())))
+                        if self.tts_level_getter is not None
+                        else 0.0
+                    )
+                    effective_threshold = min(
+                        0.95,
+                        base_threshold + self.threshold_boost + 0.10 * tts_lvl,
+                    )
+                    if score >= effective_threshold:
+                        consecutive_hits += 1
+                        if consecutive_hits >= self.required_hits:
+                            logger.info(
+                                "Barge-in detected (score=%.3f >= %.3f, hits=%d)",
+                                score,
+                                effective_threshold,
+                                consecutive_hits,
+                            )
+                            self.cancel_event.set()
+                            return
+                    else:
+                        consecutive_hits = 0
+                else:
+                    triggered = bool(detector.process_chunk(wake_chunk))
+                    if elapsed < self.startup_blank_s:
+                        continue
+                    if triggered:
+                        logger.info("Barge-in detected (%s)", detector.name)
+                        self.cancel_event.set()
+                        return
+
+    def __enter__(self) -> BargeInMonitor:
+        self._stop.clear()
+        self.session.detector.reset()
+        self.session.stream.enable_wake_only()
+        self._thread = threading.Thread(
+            target=self._run,
+            name="jarvis-barge-in",
+            daemon=True,
+        )
+        self._thread.start()
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self._stop.set()
+        thread = self._thread
+        self._thread = None
+        if thread is not None:
+            thread.join(timeout=1.0)
+        self.session.detector.reset()
+        self.session.stream.disable_wake_only(keep_muted=True)
