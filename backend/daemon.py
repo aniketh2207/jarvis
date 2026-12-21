@@ -395,7 +395,8 @@ def create_daemon_app(
 
     @app.get("/recent")
     async def recent(limit: int = 6) -> list[dict[str, Any]]:
-        return repository.list_recent_interactions(limit=limit)
+        clamped_limit = max(1, min(50, limit))
+        return repository.list_recent_interactions(limit=clamped_limit)
 
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket) -> None:

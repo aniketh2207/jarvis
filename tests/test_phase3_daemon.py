@@ -137,3 +137,26 @@ def test_daemon_websocket_sync_trigger_and_broadcast(tmp_path: Path, monkeypatch
                 "/ws", headers={"Origin": "https://evil.example"}
             ):
                 pass
+
+
+def test_recent_endpoint_clamps_limit_1_to_50(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_file = tmp_path / "jarvis_clamp.db"
+    monkeypatch.setenv("DB_PATH", str(db_file))
+    settings = load_settings(env_path=tmp_path / "nonexistent.env")
+    repo = JarvisRepository(db_file)
+    for i in range(60):
+        repo.log_interaction(
+            raw_transcript=f"cmd {i}",
+            route="local_fast_path",
+            status="ok",
+        )
+    app = create_daemon_app(
+        broadcaster=HudEventBroadcaster(),
+        repository=repo,
+        settings=settings,
+    )
+    with TestClient(app) as client:
+        assert len(client.get("/recent?limit=-5").json()) == 1
+        assert len(client.get("/recent?limit=0").json()) == 1
+        assert len(client.get("/recent?limit=10").json()) == 10
+        assert len(client.get("/recent?limit=200").json()) == 50

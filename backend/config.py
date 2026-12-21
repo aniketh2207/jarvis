@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +48,17 @@ def _parse_stt_device(raw: str) -> STTDevice:
     if value not in ("cuda", "cpu"):
         raise ValueError(f"STT_DEVICE must be 'cuda' or 'cpu', got {raw!r}")
     return value  # type: ignore[return-value]
+
+
+def _is_loopback_host(host: str) -> bool:
+    """Return True only for loopback hostnames/addresses (localhost, 127.0.0.0/8, ::1)."""
+    normalized = host.strip().lower()
+    if normalized == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
 
 
 def _resolve_db_path(raw: str, root: Path) -> Path:
@@ -162,6 +174,10 @@ def load_settings(env_path: Path | None = None) -> Settings:
     )
 
     hud_ws_host = os.getenv("HUD_WS_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    if not _is_loopback_host(hud_ws_host):
+        raise ValueError(
+            f"HUD_WS_HOST must be a loopback address (127.0.0.1, ::1, or localhost), got {hud_ws_host!r}"
+        )
     hud_ws_port = int(os.getenv("HUD_WS_PORT", "8765"))
     if not (1 <= hud_ws_port <= 65535):
         raise ValueError("HUD_WS_PORT must be in [1, 65535]")

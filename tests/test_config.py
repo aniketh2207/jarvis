@@ -27,6 +27,8 @@ def test_load_settings_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
         "VERTEX_OUTPUT_USD_PER_1M",
         "VERTEX_CACHED_USD_PER_1M",
         "TTS_VOICE_NAME",
+        "HUD_WS_HOST",
+        "HUD_WS_PORT",
         "SPEECH_START_TIMEOUT_S",
     ):
         monkeypatch.delenv(key, raising=False)
@@ -106,6 +108,18 @@ def test_model_rate_card_and_env_override(monkeypatch: pytest.MonkeyPatch, tmp_p
     override_settings = load_settings(env_path=tmp_path / "nonexistent.env")
     assert override_settings.vertex_input_usd_per_1m == 1.50
     assert override_settings.vertex_output_usd_per_1m == 8.25
+
+
+def test_non_loopback_hud_ws_host_rejected(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    for bad_host in ("0.0.0.0", "192.168.1.10", "::", "example.com"):
+        monkeypatch.setenv("HUD_WS_HOST", bad_host)
+        with pytest.raises(ValueError, match="loopback"):
+            load_settings(env_path=tmp_path / "nonexistent.env")
+
+    for good_host in ("127.0.0.1", "localhost", "::1", "127.0.0.2"):
+        monkeypatch.setenv("HUD_WS_HOST", good_host)
+        settings = load_settings(env_path=tmp_path / "nonexistent.env")
+        assert settings.hud_ws_host == good_host
 
 
 def test_wake_word_session_default_speech_start_timeout() -> None:
