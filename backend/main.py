@@ -93,6 +93,13 @@ def _emit_toast(
         )
 
 
+def _is_timeout_error(exc: Exception) -> bool:
+    if isinstance(exc, TimeoutError):
+        return True
+    name = type(exc).__name__.lower()
+    return "timeout" in name or "deadline" in name
+
+
 def _speak_with_hud(
     tts: ChirpTTS,
     text: str,
@@ -183,6 +190,7 @@ def process_transcript(
             except Exception as exc:
                 if mic_stream is not None:
                     mic_stream.unmute_input()
+                is_to = _is_timeout_error(exc)
                 tts_err = f"{type(exc).__name__}: {exc}"
                 logger.exception("Fast-path TTS error for %r: %s", fp_match.tool_name, tts_err)
                 repo.update_interaction(
@@ -196,8 +204,12 @@ def process_transcript(
                 _emit_toast(
                     hud,
                     status="error",
-                    title="Speech Error",
-                    message=f"Could not speak response: {exc}",
+                    title="Speech Timed Out" if is_to else "Speech Error",
+                    message=(
+                        "Text-to-Speech timed out. Please try again."
+                        if is_to
+                        else f"Could not speak response: {exc}"
+                    ),
                     transcript=transcript,
                     route="local_fast_path",
                     latency_ms=stt_ms + fp_match.latency_ms,
@@ -369,7 +381,11 @@ def process_transcript(
             pass
         _emit_state(hud, "idle", "Standing by")
     except Exception as exc:
+        if mic_stream is not None:
+            mic_stream.unmute_input()
+        is_to = _is_timeout_error(exc)
         err_msg = f"{type(exc).__name__}: {exc}"
+        logger.exception("Voice turn failed in %s: %s", route, err_msg)
         repo.update_interaction(
             interaction_id,
             status="error",
@@ -380,20 +396,27 @@ def process_transcript(
         _emit_toast(
             hud,
             status="error",
-            title="Error",
-            message=err_msg,
+            title="Request Timed Out" if is_to else "Error",
+            message=(
+                f"Cloud request timed out: {exc}"
+                if is_to
+                else err_msg
+            ),
+            transcript=transcript,
             route=route,
             latency_ms=stt_ms,
         )
         print(f"[WAKE: {wake_label}] -> [TRANSCRIPT: {transcript!r}] -> [ERROR: {err_msg}]")
-        try:
-            tts.speak(
-                "I encountered an error processing that request.",
-                interaction_id=interaction_id,
-                mic_stream=mic_stream,
-            )
-        except Exception:
-            pass
+        if not is_to:
+            try:
+                tts.speak(
+                    "I encountered an error processing that request.",
+                    interaction_id=interaction_id,
+                    mic_stream=mic_stream,
+                )
+            except Exception:
+                if mic_stream is not None:
+                    mic_stream.unmute_input()
         _emit_state(hud, "idle", "Standing by")
 
 

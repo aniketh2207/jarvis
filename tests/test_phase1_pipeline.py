@@ -734,6 +734,72 @@ def test_conversation_memory_order_limit_expiry_and_no_tool_payloads(tmp_path: P
 
 
 
+def test_cloud_timeouts_recover_to_idle_with_hud_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.audio import tts as tts_mod
+    from backend.daemon import HudEventBroadcaster
+
+    repo = JarvisRepository(tmp_path / "jarvis_timeout.db")
+    breaker = DailyCircuitBreaker(repo, daily_cap=20)
+    hud = HudEventBroadcaster()
+    toasts: list[dict] = []
+    orig_emit_toast = hud.emit_toast
+    hud.emit_toast = lambda **kw: (toasts.append(kw) or orig_emit_toast(**kw))  # type: ignore[method-assign]
+
+    class _SlowModels:
+        def generate_content(self, *, model, contents, config):
+            raise TimeoutError("simulated deadline exceeded")
+
+    brain = VertexBrainClient(
+        repository=repo,
+        circuit_breaker=breaker,
+        model="gemini-3.5-flash-lite",
+        client=SimpleNamespace(models=_SlowModels()),
+        timeout_s=5.0,
+    )
+    stream = SingleAudioStream(sample_rate=16000, channels=1, frame_samples=480)
+    stream.mute_input()
+    tts = _FakeTTS(repository=repo)
+
+    process_transcript(
+        transcript="explain quantum tunneling",
+        stt_ms=10.0,
+        wake_label="test",
+        repo=repo,
+        brain=brain,
+        tts=tts,  # type: ignore[arg-type]
+        mic_stream=stream,
+        hud=hud,
+    )
+    assert hud.current_state == "idle"
+    assert stream._muted is False
+    assert toasts[-1]["title"] == "Request Timed Out"
+
+    # TTS timeout skips unary fallback and raises TimeoutError cleanly
+    engine = tts_mod.ChirpTTS.__new__(tts_mod.ChirpTTS)
+    engine.repository = repo
+    engine.voice_name = "en-GB-Chirp3-HD-Charon"
+    engine.language_code = "en-GB"
+    engine.fx_rate_inr = 92.39
+    engine.free_tier_limit = 1_000_000
+    engine.timeout_s = 3.0
+    fallback_called: list[bool] = []
+    monkeypatch.setattr(engine, "_play_unary_fallback", lambda *a, **kw: fallback_called.append(True) or 0.0)
+    monkeypatch.setattr(
+        engine,
+        "_play_streaming",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            tts_mod._StreamInterruptedError(TimeoutError("deadline"), emitted_audio=False, first_audio_ms=None)
+        ),
+    )
+    with pytest.raises(TimeoutError):
+        engine.speak("hello")
+    assert fallback_called == []
+
+
+
 def test_voice_loop_recovers_from_stt_and_tts_errors_and_clears_stale_trigger(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

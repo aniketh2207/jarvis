@@ -19,6 +19,14 @@ from backend.db.repository import JarvisRepository
 logger = logging.getLogger(__name__)
 
 CHIRP_SAMPLE_RATE_HZ = 24000
+DEFAULT_TTS_TIMEOUT_S = 15.0
+
+
+def _is_timeout_error(exc: Exception) -> bool:
+    if isinstance(exc, TimeoutError):
+        return True
+    name = type(exc).__name__.lower()
+    return "timeout" in name or "deadline" in name
 
 
 class _StreamInterruptedError(RuntimeError):
@@ -55,6 +63,7 @@ class ChirpTTS:
         voice_name: str = "en-GB-Chirp3-HD-Charon",
         fx_rate_inr: float = DEFAULT_USD_TO_INR,
         free_tier_limit: int = CHIRP_FREE_TIER_CHARS_PER_MONTH,
+        timeout_s: float = DEFAULT_TTS_TIMEOUT_S,
     ) -> None:
         credentials, _ = google.auth.default(
             scopes=["https://www.googleapis.com/auth/cloud-platform"]
@@ -65,11 +74,15 @@ class ChirpTTS:
         self.language_code = "-".join(voice_name.split("-")[:2]) or "en-GB"
         self.fx_rate_inr = fx_rate_inr
         self.free_tier_limit = free_tier_limit
+        self.timeout_s = max(1.0, float(timeout_s))
 
     def warmup(self) -> None:
         """Pre-open the gRPC channel with a zero-cost metadata request."""
         try:
-            self._client.list_voices(language_code=self.language_code)
+            self._client.list_voices(
+                language_code=self.language_code,
+                timeout=min(5.0, getattr(self, "timeout_s", DEFAULT_TTS_TIMEOUT_S)),
+            )
         except Exception as exc:
             logger.debug("Chirp TTS warmup skipped: %s", exc)
 
@@ -97,7 +110,10 @@ class ChirpTTS:
     ) -> float:
         first_audio_ms: float | None = None
         try:
-            responses = self._client.streaming_synthesize(requests=self._stream_requests(text))
+            responses = self._client.streaming_synthesize(
+                requests=self._stream_requests(text),
+                timeout=getattr(self, "timeout_s", DEFAULT_TTS_TIMEOUT_S),
+            )
             with sd.RawOutputStream(
                 samplerate=CHIRP_SAMPLE_RATE_HZ,
                 channels=1,
@@ -140,6 +156,7 @@ class ChirpTTS:
                 audio_encoding=texttospeech.AudioEncoding.LINEAR16,
                 sample_rate_hertz=CHIRP_SAMPLE_RATE_HZ,
             ),
+            timeout=getattr(self, "timeout_s", DEFAULT_TTS_TIMEOUT_S),
         )
         pcm_bytes = response.audio_content
         # Strip 44-byte RIFF/WAV header if present in LINEAR16 response
@@ -242,13 +259,26 @@ class ChirpTTS:
                         stream_exc.original,
                     )
                     first_audio_ms = stream_exc.first_audio_ms or (time.perf_counter() - t0) * 1000.0
+                elif _is_timeout_error(stream_exc.original):
+                    raise TimeoutError(
+                        f"Text-to-Speech request timed out after "
+                        f"{getattr(self, 'timeout_s', DEFAULT_TTS_TIMEOUT_S):.0f}s."
+                    ) from stream_exc.original
                 else:
                     logger.warning(
                         "Chirp 3 streaming_synthesize failed before first audio byte (%s); "
                         "falling back to synthesize_speech",
                         stream_exc.original,
                     )
-                    first_audio_ms = self._play_unary_fallback(cleaned, t0, on_level=on_level)
+                    try:
+                        first_audio_ms = self._play_unary_fallback(cleaned, t0, on_level=on_level)
+                    except Exception as fb_exc:
+                        if _is_timeout_error(fb_exc):
+                            raise TimeoutError(
+                                f"Text-to-Speech request timed out after "
+                                f"{getattr(self, 'timeout_s', DEFAULT_TTS_TIMEOUT_S):.0f}s."
+                            ) from fb_exc
+                        raise
                     fb_usd, fb_inr = self.repository.calculate_tts_cost(
                         tts_chars=chars_used,
                         monthly_chars_used_before=chars_before + total_chars_logged,

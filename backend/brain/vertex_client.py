@@ -29,6 +29,16 @@ _TOOL_STATUS_SEVERITY: dict[str, int] = {
     "error": 3,
 }
 MAX_TOOL_ROUNDS = 4
+DEFAULT_VERTEX_TIMEOUT_S = 20.0
+
+
+def _is_timeout_error(exc: Exception) -> bool:
+    if isinstance(exc, TimeoutError):
+        return True
+    name = type(exc).__name__.lower()
+    if "timeout" in name or "deadline" in name:
+        return True
+    return False
 
 JARVIS_BASE_INSTRUCTION = (
     "You are J.A.R.V.I.S., Tony Stark's dry-witted British butler AI. "
@@ -192,6 +202,7 @@ class VertexBrainClient:
         tool_executor: ToolExecutor | None = None,
         client: Any | None = None,
         memory: ConversationMemory | None = None,
+        timeout_s: float = DEFAULT_VERTEX_TIMEOUT_S,
     ) -> None:
         self.repository = repository
         self.circuit_breaker = circuit_breaker
@@ -203,6 +214,7 @@ class VertexBrainClient:
         self.cached_usd_per_1m = cached_usd_per_1m
         self.tool_executor = tool_executor
         self.memory = memory if memory is not None else ConversationMemory()
+        self.timeout_s = max(1.0, float(timeout_s))
         self._use_low_fallback = False
 
         if client is not None:
@@ -223,6 +235,7 @@ class VertexBrainClient:
                 project=resolved_project,
                 location=location,
                 credentials=credentials,
+                http_options=types.HttpOptions(timeout=int(self.timeout_s * 1000)),
             )
 
     def record_exchange(self, user_text: str, assistant_text: str) -> None:
@@ -279,11 +292,18 @@ class VertexBrainClient:
             return types.GenerateContentConfig(**kwargs)
 
         if self._use_low_fallback:
-            return self._client.models.generate_content(
-                model=self.model,
-                contents=contents,
-                config=_build_config(types.ThinkingLevel.LOW, 512),
-            )
+            try:
+                return self._client.models.generate_content(
+                    model=self.model,
+                    contents=contents,
+                    config=_build_config(types.ThinkingLevel.LOW, 512),
+                )
+            except Exception as exc:
+                if _is_timeout_error(exc):
+                    raise TimeoutError(
+                        f"Vertex AI request timed out after {self.timeout_s:.0f}s."
+                    ) from exc
+                raise
         try:
             return self._client.models.generate_content(
                 model=self.model,
@@ -298,11 +318,24 @@ class VertexBrainClient:
                 self.model,
             )
             self._use_low_fallback = True
-            return self._client.models.generate_content(
-                model=self.model,
-                contents=contents,
-                config=_build_config(types.ThinkingLevel.LOW, 512),
-            )
+            try:
+                return self._client.models.generate_content(
+                    model=self.model,
+                    contents=contents,
+                    config=_build_config(types.ThinkingLevel.LOW, 512),
+                )
+            except Exception as fb_exc:
+                if _is_timeout_error(fb_exc):
+                    raise TimeoutError(
+                        f"Vertex AI request timed out after {self.timeout_s:.0f}s."
+                    ) from fb_exc
+                raise
+        except Exception as exc:
+            if _is_timeout_error(exc):
+                raise TimeoutError(
+                    f"Vertex AI request timed out after {self.timeout_s:.0f}s."
+                ) from exc
+            raise
 
     def generate_reply(
         self,
