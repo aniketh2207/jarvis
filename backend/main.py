@@ -149,6 +149,7 @@ def process_transcript(
         skip, reason = is_dismissal_or_noise(transcript)
         if skip and reason == "dismissal":
             handle_dismissal(
+                fast_path=fast_path,
                 transcript=transcript,
                 stt_ms=stt_ms,
                 wake_label=wake_label,
@@ -269,6 +270,7 @@ def process_transcript(
             skip_after, reason_after = is_dismissal_or_noise(transcript)
             if skip_after and reason_after == "dismissal":
                 handle_dismissal(
+                    fast_path=fast_path,
                     transcript=transcript,
                     stt_ms=stt_ms,
                     wake_label=wake_label,
@@ -482,6 +484,10 @@ DISMISSAL_PHRASES = frozenset({
     "you are dismissed",
     "stand down",
     "stand by",
+    "be on standby",
+    "you can be on standby",
+    "you can stand by",
+    "good day",
     "standby",
     "at ease",
     "as you were",
@@ -553,13 +559,16 @@ WHISPER_HALLUCINATIONS = frozenset({
 })
 
 
+_THANKS = re.compile(r"^(?:thank you|thanks)(?: jarvis)? (?=\w)")
+
+
 def is_dismissal_or_noise(transcript: str) -> tuple[bool, str]:
     """Check locally (₹0) if a transcript is a dismissal or noise/filler."""
     cleaned = re.sub(r"[^\w\s]", "", transcript.lower().replace("'", ""))
     normalized = " ".join(cleaned.split())
     if not normalized or len(normalized) < 3:
         return (True, "noise")
-    if normalized in DISMISSAL_PHRASES:
+    if normalized in DISMISSAL_PHRASES or _THANKS.sub("", normalized) in DISMISSAL_PHRASES:
         return (True, "dismissal")
     if normalized in WHISPER_HALLUCINATIONS:
         return (True, "noise")
@@ -622,6 +631,7 @@ def pick_dismissal_response() -> str:
 
 def handle_dismissal(
     *,
+    fast_path: FastPathRouter | None = None,
     transcript: str,
     stt_ms: float,
     repo: JarvisRepository,
@@ -631,6 +641,8 @@ def handle_dismissal(
     hud: HudEventBroadcaster | None = None,
 ) -> str:
     """Reply with a predefined ₹0 closing line on dismissal (skips TTS if free tier exhausted)."""
+    if fast_path is not None:
+        fast_path.forget_question()
     reply_text = pick_dismissal_response()
     interaction_id = repo.log_interaction(
         raw_transcript=transcript,
@@ -1135,6 +1147,7 @@ def run_voice_loop(
                                 skip_init, init_reason = is_dismissal_or_noise(transcript)
                                 if skip_init and init_reason == "dismissal":
                                     handle_dismissal(
+                                        fast_path=fast_path,
                                         transcript=transcript,
                                         stt_ms=stt_ms,
                                         wake_label=wake_session.engine_name,
@@ -1179,9 +1192,11 @@ def run_voice_loop(
                         fast_path is not None
                         and fast_path.confirmation_gate.get_active() is not None
                     )
+                    awaiting_answer = fast_path is not None and fast_path.awaiting_answer
                     if (
                         not was_interrupted
                         and not awaiting_confirm
+                        and not awaiting_answer
                         and not timer_alert
                         and settings.follow_up_window_s <= 0
                     ):
@@ -1195,7 +1210,7 @@ def run_voice_loop(
                         was_interrupted = False
                         listen_timeout_s = (
                             CONFIRMATION_TIMEOUT_S
-                            if awaiting_confirm
+                            if awaiting_confirm or awaiting_answer
                             else (
                                 settings.speech_start_timeout_s
                                 if just_interrupted
@@ -1276,6 +1291,7 @@ def run_voice_loop(
                             if skip:
                                 if reason == "dismissal":
                                     handle_dismissal(
+                                        fast_path=fast_path,
                                         transcript=followup_text,
                                         stt_ms=followup_stt_ms,
                                         repo=repo,

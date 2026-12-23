@@ -72,6 +72,7 @@ def parse_note_command(transcript: str) -> NoteCommand | None:
     text = " ".join(transcript.replace("\u2019", "'").split())
     while (stripped := _LEAD_IN.sub("", text)) != text:
         text = stripped
+    text = re.sub(r",\s*(?:hey\s+)?jarvis\s*[.!?]*$", "", text, flags=re.I)
     text = re.sub(r"[\s,]*\bplease[.!?]*$", "", text, flags=re.I).rstrip(" .!?,")
     for pattern, action in _COMPILED:
         if match := pattern.fullmatch(text):

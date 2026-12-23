@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from backend.db.repository import JarvisRepository
+from backend.router.answers import NEVER_MIND, answer_question
 from backend.router.corrections import closest, correct_misheard
 from backend.router.note_commands import parse_note_command
 from backend.router.normalizer import is_compound_command, normalize_transcript
@@ -17,8 +18,9 @@ from backend.system_tools.apps import manage_app, resolve_app_spec
 from backend.system_tools.brightness import control_brightness
 from backend.system_tools.contracts import ConfirmationGate, PendingConfirmation, make_result
 from backend.system_tools.media_focus import control_media_focus
-from backend.system_tools.notes import notes_for_summary, run_note_command
+from backend.system_tools.notes import NoteCommand, notes_for_summary, run_note_command
 from backend.system_tools.performance import get_performance_status
+from backend.system_tools.questions import Question, take_question
 from backend.system_tools.risk import ToolRunner
 from backend.system_tools.routines import (
     Routine,
@@ -27,13 +29,18 @@ from backend.system_tools.routines import (
     join_phrases,
     short_name,
 )
-from backend.system_tools.timers import run_timer_command, set_several
+from backend.system_tools.timers import TimerCommand, run_timer_command, set_several
 from backend.system_tools.volume import control_volume
 from backend.system_tools.workspace import open_workspace
 
 CONFIRMATION_TIMEOUT_S = 8.0
+QUESTION_TTL_S = 30.0
 ROUTINE_MATCH = 0.7
 BARE_ROUTINE_MATCH = 0.85
+_STOP_ROUTINE = re.compile(
+    r"(?:(?:switch|turn) off?|stop|end|exit|quit|leave|deactivate|disable|cancel|close)"
+    r" (?:(?:my|the) )?(.+)|(?:switch|turn) (?:(?:my|the) )?(.+) off"
+)
 _RUN_ROUTINE = re.compile(r"(?:run|start|begin|activate|launch|do)\s+(?:(?:my|the)\s+)?(.+)")
 
 _CONFIRM_WORDS = frozenset({
@@ -120,6 +127,15 @@ class _PausedRoutine:
     step_index: int
 
 
+@dataclass(frozen=True)
+class _OpenQuestion:
+    question: Question
+    message: str
+    private: bool
+    asked_at: float
+    asked_again: bool = False
+
+
 class FastPathRouter:
     """Matches strict single-intent commands locally in Python (<50 ms, ₹0)."""
 
@@ -137,6 +153,8 @@ class FastPathRouter:
         self.notes_export_dir = notes_export_dir
         self.routines = routines or RoutineBook()
         self._paused_routine: _PausedRoutine | None = None
+        self._before_routine: dict[str, dict[str, dict[str, Any]]] = {}
+        self._open_question: _OpenQuestion | None = None
         self._reprompted_pending: PendingConfirmation | None = None
 
     def cancel_pending(self, reason: str = "cancelled") -> PendingConfirmation | None:
@@ -386,18 +404,55 @@ class FastPathRouter:
                 return None
             result = make_result("ok", "notes_summary", "You have no notes to summarize, sir.")
         else:
-            result = self.runner.run(
-                "notes",
-                command.action,
-                lambda: run_note_command(
-                    self.repository, command, export_dir=self.notes_export_dir
-                ),
-            )
+            result = self._notes(command)
         return FastPathMatch(
             tool_name="notes",
             result=result,
             latency_ms=(time.perf_counter() - t0) * 1000.0,
             private=True,
+        )
+
+    def _notes(self, command: NoteCommand) -> dict[str, Any]:
+        return self.runner.run(
+            "notes",
+            command.action,
+            lambda: run_note_command(self.repository, command, export_dir=self.notes_export_dir),
+        )
+
+    def _timers(self, command: TimerCommand) -> dict[str, Any]:
+        return self.runner.run(
+            "timers", command.action, lambda: run_timer_command(self.repository, command)
+        )
+
+    @property
+    def awaiting_answer(self) -> bool:
+        """True while Jarvis's own question, such as "Which one, sir?", can be answered."""
+        asked = self._open_question
+        if asked is not None and time.monotonic() - asked.asked_at > QUESTION_TTL_S:
+            self._open_question = None
+        return self._open_question is not None
+
+    def forget_question(self) -> None:
+        self._open_question = None
+
+    def _answer(self, asked: _OpenQuestion, normalized: str) -> FastPathMatch | None:
+        """Finish the command Jarvis asked about, or return None if this is no clear answer."""
+        if normalized in NEVER_MIND:
+            return self._reply(asked, make_result("ok", "question_dropped", "Very well, sir."))
+        command = answer_question(asked.question, normalized)
+        if command is None:
+            return None
+        if isinstance(command, NoteCommand):
+            return self._reply(asked, self._notes(command))
+        return self._reply(asked, self._timers(command))
+
+    @staticmethod
+    def _reply(asked: _OpenQuestion, result: dict[str, Any]) -> FastPathMatch:
+        return FastPathMatch(
+            tool_name="notes" if asked.private else "timers",
+            result=result,
+            latency_ms=0.0,
+            private=asked.private,
         )
 
     def notes_to_summarize(self, raw_transcript: str) -> str | None:
@@ -413,8 +468,38 @@ class FastPathRouter:
 
     def route(self, raw_transcript: str) -> FastPathMatch | None:
         """Attempt deterministic local routing; return None to fall through to Vertex AI."""
-        t0 = time.perf_counter()
         normalized = normalize_transcript(raw_transcript)
+        asked = self._open_question if normalized and self.awaiting_answer else None
+        if asked is None:
+            return self._remember_question(self._route_command(raw_transcript, normalized))
+
+        # Order: a clear answer, then a new command, then ask once more
+        self._open_question = None
+        match = self._answer(asked, normalized)
+        wants_text = asked.question.kind == "note_text"
+        if match is None:
+            match = self._route_command(raw_transcript, normalized, exact=wants_text)
+        if match is None and wants_text:
+            command = replace(asked.question.command, text=raw_transcript.strip(" .,"))
+            match = self._reply(asked, self._notes(command))
+        if match is None and not asked.asked_again and len(normalized.split()) <= 3:
+            self._open_question = replace(asked, asked_at=time.monotonic(), asked_again=True)
+            message = f"Sorry, I didn't catch that. {asked.message}"
+            return self._reply(asked, make_result("ok", "question_repeated", message))
+        return self._remember_question(match)
+
+    def _remember_question(self, match: FastPathMatch | None) -> FastPathMatch | None:
+        """Keep the question a command just asked, so the next reply can answer it."""
+        if match is not None and (question := take_question(match.result)) is not None:
+            message = str(match.result["message"])
+            self._open_question = _OpenQuestion(question, message, match.private, time.monotonic())
+        return match
+
+    def _route_command(
+        self, raw_transcript: str, normalized: str, *, exact: bool = False
+    ) -> FastPathMatch | None:
+        """Match a command; with `exact`, do not guess at misheard ones."""
+        t0 = time.perf_counter()
         if not normalized:
             pending = self.confirmation_gate.get_active()
             if pending is not None:
@@ -437,9 +522,13 @@ class FastPathRouter:
             return pending_res
 
         match_result = self._match_command(normalized)
-        if match_result is None and (corrected := correct_misheard(normalized)):
+        if match_result is None and not exact and (corrected := correct_misheard(normalized)):
             match_result = self._match_command(corrected)
-        if match_result is None and (routine_result := self._match_misheard_routine(normalized)):
+        if (
+            match_result is None
+            and not exact
+            and (routine_result := self._match_misheard_routine(normalized))
+        ):
             match_result = ("routine", routine_result)
         if match_result is None:
             return None
@@ -466,12 +555,7 @@ class FastPathRouter:
         if routine_result := self._match_routine(text):
             return ("routine", routine_result)
         if command := parse_timer_command(text):
-            return (
-                "timers",
-                self.runner.run(
-                    "timers", command.action, lambda: run_timer_command(self.repository, command)
-                ),
-            )
+            return ("timers", self._timers(command))
         if several := parse_several_timers(text):
             return (
                 "timers",
@@ -482,7 +566,9 @@ class FastPathRouter:
         return None
 
     def _match_routine(self, text: str) -> dict[str, Any] | None:
-        """Handle "run study mode", "start my study routine" and "list my routines"."""
+        """Handle "run study mode", "switch off study mode" and "list my routines"."""
+        if key := self._routine_to_stop(text):
+            return self._stop_routine(key)
         if re.fullmatch(
             r"(?:(?:list|show|whats|what are)\s+)?(?:me\s+)?(?:my|the)\s+routines"
             r"|(?:list|show)\s+routines|(?:what|which) routines do i have",
@@ -504,6 +590,60 @@ class FastPathRouter:
             return self._run_routine(routine)
         return None
 
+    def _routine_to_stop(self, text: str, cutoff: float = 1.0) -> str | None:
+        """Return the routine named in "switch off study mode", or None."""
+        m = _STOP_ROUTINE.fullmatch(text)
+        if m is None:
+            return None
+        spoken = m.group(1) or m.group(2)
+        routines = self.routines.routines
+        key = closest(short_name(spoken), routines, cutoff)
+        if key is None:
+            return None
+        is_full_name = spoken == normalize_transcript(routines[key].name)
+        return key if is_full_name or spoken.endswith((" mode", " routine")) else None
+
+    def _save_levels(self, routine: Routine) -> None:
+        """Remember the volume and brightness a routine is about to change."""
+        earlier = self._before_routine.get(short_name(routine.name), {})
+        before: dict[str, dict[str, Any]] = {}
+        for tool, read in (("volume", self._volume), ("brightness", self._brightness)):
+            steps = [step for step in routine.steps if step.tool == tool]
+            if not steps:
+                continue
+            now = read("get")[1]["data"]
+            # Started twice: while its level is still in place, keep the original one
+            unchanged = steps[-1].action == "set" and now.get(f"{tool}_percent") == steps[-1].level
+            before[tool] = earlier[tool] if unchanged and tool in earlier else now
+        self._before_routine[short_name(routine.name)] = before
+
+    def _stop_routine(self, key: str) -> dict[str, Any]:
+        """Put the volume and brightness back; apps and media are left alone."""
+        name = self.routines.routines[key].name
+        title = f"{name[:1].upper()}{name[1:]}"
+        before = self._before_routine.pop(key, None)
+        if before is None:
+            return make_result("ok", "routine_stop", f"{title} isn't on, sir.")
+        restored: list[str] = []
+        failed: list[str] = []
+        volume = before.get("volume", {})
+        if (level := volume.get("volume_percent")) is not None:
+            results = [
+                self._volume("set", level)[1],
+                self._volume("mute" if volume.get("muted") else "unmute")[1],
+            ]
+            ok = all(r["status"] == "ok" for r in results)
+            (restored if ok else failed).append(f"the volume to {level}")
+        if (level := before.get("brightness", {}).get("brightness_percent")) is not None:
+            ok = self._brightness("set", level)[1]["status"] == "ok"
+            (restored if ok else failed).append(f"the brightness to {level}")
+        message = f"{title} is off, sir."
+        if restored:
+            message += f" I put {join_phrases(restored)} again."
+        if failed:
+            message += f" I couldn't put back {join_phrases(failed)}."
+        return make_result("error" if failed and not restored else "ok", "routine_stop", message)
+
     def _match_misheard_routine(self, text: str) -> dict[str, Any] | None:
         """Handle "run steady mode" for study mode, or a name whose "run" was not heard."""
         routines = self.routines.routines
@@ -511,7 +651,10 @@ class FastPathRouter:
         if m is None:
             routine = routines.get(short_name(text))
             is_full_name = routine is not None and text == normalize_transcript(routine.name)
-            return self._run_routine(routine) if routine and is_full_name else None
+            if routine and is_full_name:
+                return self._run_routine(routine)
+            key = self._routine_to_stop(text, cutoff=ROUTINE_MATCH)
+            return self._stop_routine(key) if key else None
 
         spoken = m.group(1)
         if is_compound_command(spoken):
@@ -537,6 +680,8 @@ class FastPathRouter:
 
         `confirmed` is the result of the step at `start` when the user has just approved it.
         """
+        if start == 0 and confirmed is None:
+            self._save_levels(routine)
         phrases: list[str] = []
         results: list[dict[str, Any]] = []
         for index, step in enumerate(routine.steps[start:], start):
@@ -554,7 +699,8 @@ class FastPathRouter:
             phrases.append(step.describe(ok=result["status"] == "ok"))
             results.append(result)
         self._paused_routine = None
-        status = "ok" if all(r["status"] == "ok" for r in results) else "error"
+        # One skipped step is spoken but is not an alarm; the HUD turns red only if all failed
+        status = "ok" if any(r["status"] == "ok" for r in results) else "error"
         message = f"{routine.name[:1].upper()}{routine.name[1:]}: {join_phrases(phrases)}."
         return make_result(status, "routine", message, {"steps": results})
 

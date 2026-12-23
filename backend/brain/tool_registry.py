@@ -16,6 +16,7 @@ from backend.system_tools.contracts import ConfirmationGate, make_result
 from backend.system_tools.media_focus import control_media_focus
 from backend.system_tools.notes import NoteCommand, run_note_command
 from backend.system_tools.performance import get_performance_status
+from backend.system_tools.questions import take_question
 from backend.system_tools.risk import ToolRunner
 from backend.system_tools.volume import control_volume
 from backend.system_tools.workspace import open_workspace
@@ -304,6 +305,7 @@ class ToolExecutor:
                 pending_action=f"app_{op}",
                 pending_kwargs={"operation": op, "app_name": spec.canonical},
                 prompt=f"Closing {spec.display_name} needs confirmation.",
+                always_ask=op == "close",  # The model may have guessed, so the user decides
             )
 
         if name == "get_performance_status":
@@ -315,11 +317,13 @@ class ToolExecutor:
             if op not in _MODEL_NOTE_ACTIONS:  # The model may write notes but never read them
                 return self.runner.refuse("The model can only add notes or complete to-dos.")
             command = NoteCommand(op, str(params.get("text", "")).strip())  # type: ignore[arg-type]
-            return self.runner.run(
+            result = self.runner.run(
                 "notes",
                 op,
                 lambda: run_note_command(self.repository, command, show_text=False),
             )
+            take_question(result)  # Only for local replies; the model asks its own
+            return result
 
         if name == "read_database":
             query_type = _normalized(params.get("query_type", ""))

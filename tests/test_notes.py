@@ -113,7 +113,7 @@ def test_add_list_and_complete_todos(jarvis: _Jarvis) -> None:
         "You have 2 to-dos, sir. 1: Buy two apples. 2: buy milk."
     )
     assert jarvis.say("mark buy done") == (
-        "2 to-dos match that, sir. 1: Buy two apples. 2: buy milk. Say its number."
+        "2 to-dos match that, sir. 1: Buy two apples. 2: buy milk. Which one?"
     )
     assert jarvis.say("mark the apples as done") == "Marked as done, sir: Buy two apples."
     assert jarvis.say("mark number one done") == "Marked as done, sir: buy milk."
@@ -157,6 +157,39 @@ def test_misheard_todo_is_completed(jarvis: _Jarvis, heard: str) -> None:
     jarvis.repo.add_note("todo", "buy milk to my")  # Saved before the fix
     jarvis.repo.add_note("todo", "call the bank")
     assert jarvis.say(heard) == "Marked as done, sir: buy milk to my."
+
+
+@pytest.mark.parametrize(
+    ("answer", "left"),
+    [
+        ("number two", ["buy apples"]),
+        ("the first one", ["buy milk"]),
+        ("the milk one", ["buy apples"]),
+        ("both", []),
+        ("never mind", ["buy apples", "buy milk"]),
+    ],
+)
+def test_answer_which_todo(jarvis: _Jarvis, answer: str, left: list[str]) -> None:
+    jarvis.repo.add_note("todo", "buy apples")
+    jarvis.repo.add_note("todo", "buy milk")
+    jarvis.say("mark buy done")
+    jarvis.say(answer)
+    assert [t["text"] for t in jarvis.repo.list_notes("todo")] == left
+
+
+def test_answer_what_to_write_down(jarvis: _Jarvis) -> None:
+    assert jarvis.say("take a note") == "What should I write down, sir?"
+    assert jarvis.say(f"{SECRET}.") == "Noted, sir."
+    assert jarvis.repo.list_notes("note")[0]["text"] == SECRET
+    assert "Zebra" not in str(jarvis.repo.list_recent_interactions(10))
+    assert jarvis.sent == []
+
+
+def test_a_command_instead_of_the_note_is_run(jarvis: _Jarvis) -> None:
+    jarvis.say("take a note")
+    assert jarvis.say("what are my to-dos") == "Your to-do list is empty, sir."
+    assert jarvis.repo.list_notes("note") == []
+    assert not jarvis.router.awaiting_answer
 
 
 def test_unrelated_words_complete_nothing(jarvis: _Jarvis) -> None:

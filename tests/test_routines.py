@@ -46,8 +46,16 @@ class _Jarvis:
         self.calls: list[tuple[Any, ...]] = []
         self.failing: set[str] = set()
 
+        self.levels: dict[str, Any] = {"volume_percent": 50, "muted": False, "brightness_percent": 80}
+
         def _fake(tool: str) -> Any:
             def _record(*args: Any, **kwargs: Any) -> dict[str, Any]:
+                if args[0] == "get":
+                    return make_result("ok", tool, "Level.", self.levels)
+                if args[0] == "set":
+                    self.levels[f"{tool}_percent"] = kwargs["level"]
+                if args[0] in ("mute", "unmute"):
+                    self.levels["muted"] = args[0] == "mute"
                 values = [a for a in args if isinstance(a, (str, int))]
                 values += [kwargs["level"]] if kwargs.get("level") is not None else []
                 self.calls.append((tool, *values))
@@ -155,7 +163,8 @@ def test_run_a_routine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spoken: 
         ("brightness", "set", 60),
         ("media", "play"),
     ]
-    assert len(jarvis.repo.list_recent_tool_calls(10)) == 4
+    logged = [row["action"] for row in jarvis.repo.list_recent_tool_calls(10)]
+    assert sorted(logged) == ["get", "get", "open", "play", "set", "set"]
 
 
 def test_a_failed_step_is_reported_and_the_rest_still_runs(
@@ -165,10 +174,56 @@ def test_a_failed_step_is_reported_and_the_rest_still_runs(
     jarvis = _Jarvis(tmp_path, monkeypatch, {"study": [brightness, VOLUME]})
     jarvis.failing.add("brightness")
     match = jarvis.router.route("run study mode")
-    assert match is not None and match.result["status"] == "error"
+    assert match is not None and match.result["status"] == "ok"  # The HUD stays calm
     assert match.result["message"] == (
         "Study: couldn't set the brightness to 60 and set the volume to 30."
     )
+
+
+def test_a_routine_that_fails_completely_is_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jarvis = _Jarvis(tmp_path, monkeypatch, {"study": [VOLUME]})
+    jarvis.failing.add("volume")
+    match = jarvis.router.route("run study mode")
+    assert match is not None and match.result["status"] == "error"
+
+
+@pytest.mark.parametrize(
+    "spoken",
+    [
+        "Hey Jarvis, switch off study mode.",
+        "turn study mode off",
+        "stop my study routine",
+        "switch of steady mode",
+    ],
+)
+def test_switching_a_routine_off_restores_levels_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spoken: str
+) -> None:
+    example = json.loads(EXAMPLE.read_text(encoding="utf-8"))["routines"]
+    jarvis = _Jarvis(tmp_path, monkeypatch, example)
+    jarvis.levels["muted"] = True
+    jarvis.say("run study mode")
+    jarvis.say("run study mode")  # Twice must not lose the original levels
+    jarvis.calls.clear()
+    assert jarvis.say(spoken) == (
+        "Study mode is off, sir. I put the volume to 50 and the brightness to 80 again."
+    )
+    assert jarvis.levels == {"volume_percent": 50, "muted": True, "brightness_percent": 80}
+    assert {call[0] for call in jarvis.calls} == {"volume", "brightness"}
+    assert jarvis.say(spoken) == "Study mode isn't on, sir."
+
+
+def test_a_later_start_remembers_the_new_levels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jarvis = _Jarvis(tmp_path, monkeypatch, {"study": [VOLUME]})
+    jarvis.say("run study mode")
+    jarvis.levels["volume_percent"] = 70  # Changed by hand, long after studying
+    jarvis.say("run study mode")
+    jarvis.say("switch off study mode")
+    assert jarvis.levels["volume_percent"] == 70
 
 
 def test_destructive_steps_each_wait_for_yes(

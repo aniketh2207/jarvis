@@ -136,7 +136,7 @@ def test_ambiguous_timer_is_never_guessed(repo: JarvisRepository) -> None:
     _say(repo, "set a timer for 10 minutes")
     _say(repo, "set a timer for 20 minutes")
     asked = _say(repo, "cancel the timer")
-    assert asked["status"] == "error"
+    assert asked["status"] == "ok"  # A question is not a failure
     assert "10 minute timer" in asked["message"] and "20 minute timer" in asked["message"]
     assert len(repo.list_timers()) == 2
 
@@ -147,10 +147,145 @@ def test_ambiguous_timer_is_never_guessed(repo: JarvisRepository) -> None:
 
 
 @pytest.mark.parametrize(
-    "spoken", ["set a timer", "set a timer for 25 hours", "remind me to call mom at 5 pm"]
+    ("spoken", "reply"),
+    [
+        ("set a timer", "For how long, sir?"),
+        ("remind me to call mom at 5 pm", "In how long, sir?"),
+        ("set a timer for 25 hours", "Timers can run for up to 24 hours, sir."),
+    ],
 )
-def test_unusable_times_are_explained(repo: JarvisRepository, spoken: str) -> None:
-    assert _say(repo, spoken)["status"] == "error"
+def test_unusable_times_are_explained(repo: JarvisRepository, spoken: str, reply: str) -> None:
+    assert _say(repo, spoken)["message"] == reply
+    assert repo.list_timers() == []
+
+
+@pytest.fixture
+def router(repo: JarvisRepository) -> FastPathRouter:
+    return FastPathRouter(repository=repo, confirmation_gate=ConfirmationGate())
+
+
+def _ask(router: FastPathRouter, spoken: str) -> str | None:
+    match = router.route(spoken)
+    if match is None:
+        return None
+    assert "question" not in match.result["data"]
+    return str(match.result["message"])
+
+
+def _minutes(repo: JarvisRepository) -> list[int]:
+    return [row["duration_s"] // 60 for row in repo.list_timers()]
+
+
+@pytest.mark.parametrize(
+    ("answer", "left"),
+    [
+        ("Both.", []),
+        ("Vote.", []),
+        ("Both, stop both the timers.", []),
+        ("all of them", []),
+        ("The five minute one.", [10]),
+        ("the 5", [10]),
+        ("number two", [5]),
+        ("The first one.", [10]),
+        ("the last one", [5]),
+        ("Never mind.", [5, 10]),
+    ],
+)
+def test_answer_which_timer(
+    repo: JarvisRepository, router: FastPathRouter, answer: str, left: list[int]
+) -> None:
+    router.route("set a timer for 10 minutes and one for 5 minutes")
+    assert _ask(router, "Stop the timer.") == (
+        "Which one, sir? You have a 5 minute timer and a 10 minute timer."
+    )
+    assert _ask(router, answer) is not None
+    assert _minutes(repo) == left
+    assert not router.awaiting_answer
+
+
+def test_answer_finishes_the_original_command(
+    repo: JarvisRepository, router: FastPathRouter
+) -> None:
+    router.route("set a pasta timer for 10 minutes")
+    router.route("set a tea timer for 5 minutes")
+    router.route("add 1 minute to the timer")
+    router.route("the pasta one")
+    assert _minutes(repo) == [5, 11]
+    router.route("add 1 minute to the timer")
+    router.route("both")
+    assert _minutes(repo) == [6, 12]
+
+
+def test_answer_how_long(repo: JarvisRepository, router: FastPathRouter) -> None:
+    router.route("set a timer")
+    assert _ask(router, "Ten minutes.") == "Timer set for 10 minutes, sir."
+    router.route("remind me to call mom")
+    assert _ask(router, "in 20 minutes") == "I'll remind you in 20 minutes, sir: call mom."
+
+
+def test_unclear_answer_is_asked_once_more_then_dropped(
+    repo: JarvisRepository, router: FastPathRouter
+) -> None:
+    router.route("set a timer for 10 minutes and one for 5 minutes")
+    router.route("stop the timer")
+    assert str(_ask(router, "purple")).startswith("Sorry, I didn't catch that. Which one, sir?")
+    assert _ask(router, "purple") is None
+    assert _ask(router, "both") is None  # The question is gone
+    assert _minutes(repo) == [5, 10]
+
+
+def test_another_command_replaces_the_question(
+    repo: JarvisRepository, router: FastPathRouter
+) -> None:
+    router.route("set a timer for 10 minutes and one for 5 minutes")
+    router.route("stop the timer")
+    assert _ask(router, "close chrome") == "Close Chrome? Yes or no."
+    assert _ask(router, "vote") == "Sorry, I didn't catch that. Close Chrome? Yes or no."
+    assert _minutes(repo) == [5, 10]
+
+
+def test_an_old_question_expires(
+    repo: JarvisRepository, router: FastPathRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    router.route("set a timer for 10 minutes and one for 5 minutes")
+    router.route("stop the timer")
+    monkeypatch.setattr("backend.router.fast_path.QUESTION_TTL_S", -1.0)
+    assert _ask(router, "both") is None
+    assert _minutes(repo) == [5, 10]
+
+
+@pytest.mark.parametrize(
+    "spoken",
+    ["Cast all the timer.", "Stop both timers", "Both, stop both the timers.", "stop all the timers"],
+)
+def test_stop_every_timer(repo: JarvisRepository, router: FastPathRouter, spoken: str) -> None:
+    router.route("set a timer for 10 minutes and one for 5 minutes")
+    assert _ask(router, spoken) == "All timers cancelled, sir."
+    assert repo.list_timers() == []
+
+
+def test_both_is_not_guessed_with_three_timers(
+    repo: JarvisRepository, router: FastPathRouter
+) -> None:
+    for minutes in (5, 10, 15):
+        router.route(f"set a timer for {minutes} minutes")
+    assert str(_ask(router, "stop both timers")).startswith("Which one, sir?")
+    assert len(repo.list_timers()) == 3
+
+
+@pytest.mark.parametrize("spoken", ["Can you stop the timer, Jarvis?", "stop the timer jarvis"])
+def test_name_at_the_end(repo: JarvisRepository, router: FastPathRouter, spoken: str) -> None:
+    router.route("set a timer for 5 minutes")
+    assert _ask(router, spoken) == "Cancelled the 5 minute timer, sir."
+
+
+def test_a_reply_in_the_voice_loop_answers_the_question(
+    repo: JarvisRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = time.time()
+    for seconds in (300, 600):
+        repo.add_timer(label=None, is_reminder=False, duration_s=seconds, due_at=now + seconds)
+    _Loop(repo, tmp_path, monkeypatch, wakes=["wake"], replies=["stop the timer", "both"])
     assert repo.list_timers() == []
 
 

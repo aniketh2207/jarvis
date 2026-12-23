@@ -34,6 +34,17 @@ def closest(heard: str, options: Iterable[str], cutoff: float) -> str | None:
 
 def correct_misheard(text: str) -> str | None:
     """Return the command a normalized transcript most likely meant, or None."""
+    if text.endswith(" jarvis"):  # "stop the timer jarvis"
+        without_name = text.removesuffix(" jarvis")
+        return correct_misheard(without_name) or without_name
+    if m := re.fullmatch(r"(?:both|all) ((?:stop|cancel) (?:both|all) .*)", text):
+        return m.group(1)
+    # "cast all the timer" for "cancel all the timers"
+    if m := re.fullmatch(
+        r"(?:cast|council|castle|counsel|cancer|cancelled) (?P<which>all |both )?(?:the |my )?timers?",
+        text,
+    ):
+        return f"cancel {m.group('which') or ''}the timers" if m.group("which") else "cancel the timer"
     # "snows for 1 minute", "smooth for 1 minute", "snoozed the timer"
     if m := re.fullmatch(
         rf"(?:snows?|smooth|choose|use|snoo\w*|snus\w*)(?: (?:it|(?:the|a|my) timer))?(?: for)? ({_LENGTH})",

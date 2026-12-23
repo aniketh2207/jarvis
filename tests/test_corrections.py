@@ -8,7 +8,7 @@ import pytest
 
 from backend.audio.stt import build_vocabulary_hint
 from backend.db.repository import JarvisRepository
-from backend.main import is_wake_phrase
+from backend.main import is_dismissal_or_noise, is_wake_phrase
 from backend.router.corrections import closest, correct_misheard
 from backend.router.fast_path import FastPathRouter
 from backend.router.normalizer import normalize_transcript
@@ -79,3 +79,19 @@ def test_routine_names_are_in_the_vocabulary_hint() -> None:
 )
 def test_is_wake_phrase(heard: str, expected: bool) -> None:
     assert is_wake_phrase(heard) is expected
+
+
+@pytest.mark.parametrize(
+    ("spoken", "expected"),
+    [
+        ("Thank you Jarvis, you can be on standby.", True),
+        ("Good day.", True),
+        ("thank you jarvis open chrome", False),
+    ],
+)
+def test_goodbyes(spoken: str, expected: bool) -> None:
+    assert is_dismissal_or_noise(spoken)[0] is expected
+
+
+def test_open_jarvis_workspace_keeps_its_name() -> None:
+    assert normalize_transcript("Open workspace Jarvis.") == "open workspace jarvis"

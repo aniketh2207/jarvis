@@ -40,6 +40,8 @@ def parse_duration(text: str) -> int | None:
 
 def _selector(match: re.Match[str]) -> TimerSelector:
     target = match.group("target")
+    if target is not None and re.fullmatch(r"both(?: of)?(?: the| my)?", target):
+        return TimerSelector(everything=True, both=True)
     if target in ("all", "all the", "all my", "all of the", "all of my", "every"):
         return TimerSelector(everything=True)
     if target is None:
@@ -121,7 +123,9 @@ def _parse_reminder(text: str) -> TimerCommand | None:
         if (seconds := parse_duration(m.group(2))) is not None:
             return TimerCommand("set", seconds, m.group(1), is_reminder=True)
     # No usable time ("remind me to call mom", "... at 5 pm"): ask for one locally
-    return TimerCommand("set", is_reminder=True) if rest.startswith("to ") else None
+    if rest.startswith("to "):
+        return TimerCommand("set", label=rest[3:], is_reminder=True)
+    return None
 
 
 def _parse_set(text: str) -> TimerCommand | None:

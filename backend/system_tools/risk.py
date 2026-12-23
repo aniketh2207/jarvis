@@ -103,11 +103,17 @@ class ToolRunner:
         pending_action: str | None = None,
         pending_kwargs: dict[str, Any] | None = None,
         prompt: str | None = None,
+        always_ask: bool = False,
     ) -> dict[str, Any]:
-        """Run a read or reversible action; hold a destructive one without calling `handler`."""
+        """Run a read or reversible action; hold a destructive one without calling `handler`.
+
+        `always_ask` holds an action that would normally run straight away.
+        """
         risk = get_risk(tool, action, target)
         if risk is None:
             return self.refuse(f"Refused: '{tool} {action}' is not a registered action.")
+        if always_ask:
+            risk = "destructive"
         if risk == "destructive":
             pending = self.confirmation_gate.set_pending(
                 tool_name=tool,

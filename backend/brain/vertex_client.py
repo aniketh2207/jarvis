@@ -47,7 +47,11 @@ JARVIS_BASE_INSTRUCTION = (
     "asterisks, or emojis), and always end with 'sir'. "
     "You may only claim a system action succeeded if the corresponding tool returned status 'ok'. "
     "If any tool returns status 'error', 'unsupported', or 'needs_confirmation', state that "
-    "reason briefly with dry poise without fabricating success."
+    "reason briefly with dry poise without fabricating success. "
+    "You have no tools for timers, alarms, reminders, routines or modes such as 'study mode', "
+    "or for reading notes and to-dos. When asked to set, stop, change or check one of those, say "
+    "you did not catch the command and ask the user to repeat it; never say it was done, and "
+    "never use other tools instead. Close an app only when the user names that app."
 )
 
 JARVIS_PHASE1_SYSTEM_INSTRUCTION = (

@@ -116,7 +116,7 @@ The HUD window intentionally uses `focus: false` and `WS_EX_NOACTIVATE` so it ne
 - **Apps & Workspaces:** "open notepad", "open jarvis workspace", "close Chrome" (destructive actions require direct yes/no confirmation within 8 seconds)
 - **Timers & reminders:** "set a timer for 10 minutes", "remind me to drink water in 30 minutes", "how long is left", "add 5 minutes to the timer", "change the timer to 20 minutes", "rename the timer to pasta", "snooze", "cancel the timer"
 - **Notes & to-dos:** "note that the wifi code changed", "add buy milk to my to-do list", "what are my to-dos", "mark buy milk done", "read my last note", "export my notes", "summarize my notes"
-- **Routines:** "run study mode", "start my study routine", "what routines do I have"
+- **Routines:** "run study mode", "start my study routine", "switch off study mode" (puts volume and brightness back), "what routines do I have"
 - **Status:** "system status", "cpu usage", "check battery and ram usage"
 - **Compound / open-ended:** routed to Vertex AI with the last 4 text exchanges (2-minute idle expiry, RAM only)
 

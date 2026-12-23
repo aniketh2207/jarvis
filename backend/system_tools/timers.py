@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from backend.db.repository import JarvisRepository
 from backend.system_tools.contracts import make_result
+from backend.system_tools.questions import Choice, Question, ask
 
 MAX_TIMER_SECONDS = 24 * 3600
 REPEAT_AFTER_SECONDS = 60
@@ -24,6 +25,8 @@ class TimerSelector:
     duration_s: int | None = None
     text: str | None = None
     everything: bool = False
+    both: bool = False  # "both timers" only makes sense when there are two
+    ids: tuple[int, ...] = ()  # Chosen by answering "Which one, sir?"
 
 
 @dataclass(frozen=True)
@@ -90,20 +93,32 @@ def run_timer_command(
     if not rows:
         return make_result("error", f"timer_{command.action}", "No timers are running, sir.")
 
-    matches = _select(rows, command.selector)
-    if command.action == "snooze" and command.selector == TimerSelector():
+    selector = command.selector
+    matches = _select(rows, selector)
+    finished = [row for row in rows if timer_state(row) != "running"]
+    if command.action == "snooze" and selector == TimerSelector():
         # Snoozing is about the timer that finished last, even if another is running
-        matches = [row for row in rows if timer_state(row) != "running"][-1:] or matches
-    if command.action == "cancel" and command.selector.everything:
-        repository.delete_timers([row["id"] for row in rows])
-        return make_result("ok", "timer_cancel", "All timers cancelled, sir.")
+        matches = finished[-1:] or matches
+    if command.action == "snooze" and selector.everything:
+        matches = finished or matches
+    chosen_together = selector.ids or (
+        selector.everything and not (selector.both and len(rows) > 2)
+    )
+    if len(matches) > 1 and chosen_together and command.action != "rename":
+        return _run_on_several(repository, matches, command, current)
     if not matches:
         return make_result(
             "error", "timer_select", f"I couldn't find that one, sir. You have {_names(rows)}."
         )
     if len(matches) > 1:
-        return make_result(
-            "error", "timer_select", f"Which one, sir? You have {_names(matches)}."
+        choices = tuple(
+            Choice(row["id"], row["label"] or "", number, row["duration_s"])
+            for number, row in enumerate(matches, 1)
+        )
+        return ask(
+            "timer_select",
+            f"Which one, sir? You have {_names(matches)}.",
+            Question("which_timer", command, choices),
         )
 
     row = matches[0]
@@ -115,6 +130,24 @@ def run_timer_command(
         renamed = describe_timer({**row, "label": command.label})
         return make_result("ok", "timer_rename", f"Renamed it to {renamed}, sir.")
     return _retime(repository, row, command, current)
+
+
+def _run_on_several(
+    repository: JarvisRepository, rows: list[dict[str, Any]], command: TimerCommand, now: float
+) -> dict[str, Any]:
+    ids = [row["id"] for row in rows]
+    if command.action == "cancel":
+        repository.delete_timers(ids)
+        names = _names(rows, article="the")
+        everything = not repository.list_timers()
+        message = "All timers cancelled, sir." if everything else f"Cancelled {names}, sir."
+        return make_result("ok", "timer_cancel", message)
+    for row in rows:
+        result = _retime(repository, row, command, now)
+        if result["status"] != "ok":
+            message = f"I couldn't change the {describe_timer(row)}. {result['message']}"
+            return make_result("error", result["action"], message)
+    return _list([row for row in repository.list_timers() if row["id"] in ids], now)
 
 
 def set_several(
@@ -131,13 +164,11 @@ def set_several(
 def _set(repository: JarvisRepository, command: TimerCommand, now: float) -> dict[str, Any]:
     seconds = command.seconds
     if seconds is None and command.is_reminder:
-        return make_result(
-            "error", "timer_set", "I need a length of time, sir. Say, remind me in 10 minutes."
+        return ask(
+            "timer_set", "In how long, sir?", Question("timer_length", command)
         )
     if seconds is None:
-        return make_result(
-            "error", "timer_set", "For how long, sir? Say, set a timer for 10 minutes."
-        )
+        return ask("timer_set", "For how long, sir?", Question("timer_length", command))
     if not 1 <= seconds <= MAX_TIMER_SECONDS:
         return make_result("error", "timer_set", "Timers can run for up to 24 hours, sir.")
     repository.add_timer(
@@ -202,6 +233,10 @@ def _list(rows: list[dict[str, Any]], now: float) -> dict[str, Any]:
 
 
 def _select(rows: list[dict[str, Any]], selector: TimerSelector) -> list[dict[str, Any]]:
+    if selector.ids:
+        return [row for row in rows if row["id"] in selector.ids]
+    if selector.everything:
+        return rows
     if selector.duration_s is not None:
         return [row for row in rows if row["duration_s"] == selector.duration_s]
     if selector.text is not None:
@@ -213,8 +248,8 @@ def _select(rows: list[dict[str, Any]], selector: TimerSelector) -> list[dict[st
     return []
 
 
-def _names(rows: list[dict[str, Any]]) -> str:
-    names = [f"a {describe_timer(row)}" for row in rows]
+def _names(rows: list[dict[str, Any]], *, article: str = "a") -> str:
+    names = [f"{article} {describe_timer(row)}" for row in rows]
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 

@@ -114,12 +114,17 @@ def test_destructive_action_never_runs_without_yes(
 
 
 @pytest.mark.parametrize("app", sorted(set(ALLOWED_APPS) - ASKS_BEFORE_CLOSING))
-def test_reversible_close_runs_immediately_from_both_paths(jarvis: _Jarvis, app: str) -> None:
+def test_reversible_close_runs_at_once_for_the_user_but_not_the_model(jarvis: _Jarvis, app: str) -> None:
     spoken = app.replace("_", " ")
     assert jarvis.router.route(f"close {spoken}") is not None
-    jarvis.executor.execute("manage_app", {"operation": "close", "app_name": spoken})
-    assert len(jarvis.calls) == 2
+    assert len(jarvis.calls) == 1
     assert jarvis.gate.get_active() is None
+
+    guessed = jarvis.executor.execute("manage_app", {"operation": "close", "app_name": spoken})
+    assert guessed["status"] == "needs_confirmation"
+    assert len(jarvis.calls) == 1
+    jarvis.router.route("yes")
+    assert len(jarvis.calls) == 2
 
 
 def test_tool_blocks_destructive_close_even_without_the_checkpoint() -> None:

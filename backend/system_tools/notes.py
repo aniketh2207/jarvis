@@ -7,16 +7,19 @@ from dataclasses import dataclass
 from datetime import datetime
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from backend.db.repository import JarvisRepository
 from backend.system_tools.contracts import make_result
+from backend.system_tools.questions import Choice, Question, ask
 
 MAX_SPOKEN_TODOS = 5
 SUMMARY_LIMIT = 50
 _ARTICLES = frozenset({"a", "an", "the", "my"})
 _SAME_WORD = {"by": "buy", "bye": "buy", "bi": "buy", "buying": "buy", "bought": "buy"}
 _TODO_MATCH = 0.75
+
+_Item = TypeVar("_Item")
 
 NoteAction = Literal[
     "add_note", "add_todo", "complete_todo", "list_todos", "read_last", "export", "summarize"
@@ -27,6 +30,7 @@ NoteAction = Literal[
 class NoteCommand:
     action: NoteAction
     text: str = ""
+    ids: tuple[int, ...] = ()  # To-dos chosen by answering a question
 
 
 def run_note_command(
@@ -43,7 +47,7 @@ def run_note_command(
     if command.action in ("add_note", "add_todo"):
         return _add(repository, command)
     if command.action == "complete_todo":
-        return _complete(repository, command.text, show_text=show_text)
+        return _complete(repository, command, show_text=show_text)
     if command.action == "list_todos":
         return _list_todos(repository)
     if command.action == "read_last":
@@ -59,7 +63,7 @@ def _add(repository: JarvisRepository, command: NoteCommand) -> dict[str, Any]:
     is_todo = command.action == "add_todo"
     action = "todo_add" if is_todo else "note_add"
     if not command.text:
-        return make_result("error", action, "What should I write down, sir?")
+        return ask(action, "What should I write down, sir?", Question("note_text", command))
     repository.add_note("todo" if is_todo else "note", command.text)
     return make_result("ok", action, "Added to your to-do list, sir." if is_todo else "Noted, sir.")
 
@@ -91,16 +95,21 @@ def find_open_todos(repository: JarvisRepository, spoken: str) -> list[dict[str,
     if m := re.fullmatch(r"(?:number |item |to do )?(\d+)", wanted):
         index = int(m.group(1))
         return todos[index - 1 : index] if index >= 1 else []
-    if exact := [t for t in todos if _words(t["text"]) == wanted]:
+    return find_matching([(t, t["text"]) for t in todos], spoken)
+
+
+def find_matching(items: list[tuple[_Item, str]], spoken: str) -> list[_Item]:
+    """Return the items whose text is, contains, or sounds close to the spoken words."""
+    wanted = _words(spoken)
+    if exact := [item for item, text in items if _words(text) == wanted]:
         return exact[:1]
     words = wanted.split()
     if not words:
         return []
-    if matches := [t for t in todos if set(words) <= set(_words(t["text"]).split())]:
+    if matches := [item for item, text in items if set(words) <= set(_words(text).split())]:
         return matches
-    # Nothing has those words, so accept ones that sound close
-    scores = [(_closeness(words, _words(t["text"]).split()), t) for t in todos]
-    return [t for score, t in scores if score >= _TODO_MATCH]
+    scores = [(_closeness(words, _words(text).split()), item) for item, text in items]
+    return [item for score, item in scores if score >= _TODO_MATCH]
 
 
 def _closeness(wanted: list[str], saved: list[str]) -> float:
@@ -111,27 +120,31 @@ def _closeness(wanted: list[str], saved: list[str]) -> float:
     return sum(best) / len(best)
 
 
-def _complete(repository: JarvisRepository, spoken: str, *, show_text: bool) -> dict[str, Any]:
-    matches = find_open_todos(repository, spoken)
+def _complete(
+    repository: JarvisRepository, command: NoteCommand, *, show_text: bool
+) -> dict[str, Any]:
+    if command.ids:
+        matches = [t for t in repository.list_notes("todo") if t["id"] in command.ids]
+    else:
+        matches = find_open_todos(repository, command.text)
     if not matches:
         return make_result("error", "todo_complete", "I couldn't find that on your list, sir.")
-    if len(matches) > 1:
-        return make_result(
-            "error",
+    if len(matches) > 1 and not command.ids:
+        message = f"{len(matches)} to-dos match that, sir."
+        if not show_text:
+            return make_result("error", "todo_complete", message)
+        position = {t["id"]: i for i, t in enumerate(repository.list_notes("todo"), 1)}
+        choices = tuple(Choice(t["id"], t["text"], position[t["id"]]) for t in matches)
+        spoken = " ".join(f"{c.number}: {c.text}." for c in choices[:MAX_SPOKEN_TODOS])
+        return ask(
             "todo_complete",
-            f"{len(matches)} to-dos match that, sir. {_numbered(repository, matches)}Say its number."
-            if show_text
-            else f"{len(matches)} to-dos match that, sir. Say its number.",
+            f"{message} {spoken} Which one?",
+            Question("which_todo", command, choices),
         )
-    repository.complete_todo(matches[0]["id"])
-    what = f": {matches[0]['text']}" if show_text else ""
+    for todo in matches:
+        repository.complete_todo(todo["id"])
+    what = f": {', '.join(t['text'] for t in matches)}" if show_text else ""
     return make_result("ok", "todo_complete", f"Marked as done, sir{what}.")
-
-
-def _numbered(repository: JarvisRepository, matches: list[dict[str, Any]]) -> str:
-    """Return the matches with their places in the full list."""
-    ids = [t["id"] for t in repository.list_notes("todo")]
-    return "".join(f"{ids.index(t['id']) + 1}: {t['text']}. " for t in matches[:MAX_SPOKEN_TODOS])
 
 
 def export_notes(
