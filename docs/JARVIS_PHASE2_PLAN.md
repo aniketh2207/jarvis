@@ -1,0 +1,93 @@
+# Jarvis phase 2: more capable, still safe
+
+Based on the repo at commit 952b500. Jarvis currently has 7 tools: brightness, media, volume, performance status, app control, open workspace and read-only database. It has no timers, notes, web answers, screen understanding or routines.
+
+## Rules for the agent (every task)
+1. Read `rules.md` and `JARVIS_FIX_REPORT.md` first. Ask before editing `backend/router/` or `backend/system_tools/`.
+2. One task per session. Small diff, tests for every new behavior, no real cloud calls in tests.
+3. New tools default to local (₹0) and plain-text parsing before using the model.
+4. Every tool declares a risk level (T-P1) and uses the existing confirmation gate for anything destructive.
+5. Update the Result line when done, and say what you could not verify (especially Windows-only behavior).
+
+## Order
+P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10. Do P1 before adding more tools.
+
+| ID | Upgrade | Value | Risk |
+|----|---------|-------|------|
+| P0 | Fix CI (openwakeword tests) | Trustworthy tests | Low |
+| P1 | Tool risk levels and audit log | Safety base for everything else | Low |
+| P2 | Timers and reminders | High | Low |
+| P3 | Quick notes and to-dos | High | Low |
+| P4 | Routines ("study mode") | High | Medium |
+| P5 | Evaluation set in CI | Catches regressions | Low |
+| P6 | Streaming replies | Faster feel | Medium |
+| P7 | Web-grounded answers | High | Cost, privacy |
+| P8 | "What's on my screen?" | High | Privacy |
+| P9 | Clipboard actions | Medium | Privacy |
+| P10 | Spoken alerts | Medium | Annoyance |
+
+---
+
+## P0. Fix CI
+**Problem:** CI installs no `openwakeword`, but two `test_phase1_pipeline.py` tests need it, so CI likely fails.
+> Make those tests skip when `openwakeword` is not installed (pytest.importorskip), or add it to the CI install step if it installs cleanly on windows-latest. Make CI green and say which you chose and why.
+
+**Result:** Done locally on 2026-12-23; CI not yet confirmed (needs a push). Chose `pytest.importorskip("openwakeword")` in the two microphone-capture tests over installing it in CI, because the package does not ship its model files and CI would have to download them on every run. Tests: 63 passed in `.venv`; 61 passed, 2 skipped with `openwakeword` blocked. Trade-off: those two tests only run on a PC with `openwakeword` installed.
+
+## P1. Tool risk levels and audit log
+> Give every tool action a risk level: `read` (no change), `reversible` (volume, brightness, media) or `destructive` (closing apps, locking). Put the level in one registry, and make the confirmation gate and the model tool dispatch both use it, so new tools can't skip confirmation by accident. Log each tool call (time, tool, action, risk, confirmed or not, status) to SQLite with no transcript text, and show the last 5 in the HUD settings section. Add tests that a destructive action never runs without confirmation, from the fast path or the model.
+
+**Result:** _not done_
+
+## P2. Timers and reminders
+> Add local timers: "set a timer for 10 minutes", "remind me to drink water in 30 minutes", "how long is left", "cancel the timer". Parse in the fast path, no model call. Store them in SQLite so they survive a restart. When one fires, wait until Jarvis is idle, then play a chime and speak it once. If I don't respond, repeat once after 60 s, then show it on the HUD only. Show active timers in the HUD. Tests for parsing ("1 hour 30 minutes", "half an hour"), restart recovery and not interrupting speech.
+
+**Result:** _not done_
+
+## P3. Quick notes and to-dos
+> Add "note that ...", "add ... to my to-do list", "what are my to-dos", "mark ... done", "read my last note". Store in a local SQLite table, never sent to the model unless I explicitly ask Jarvis to summarize them. Add an `export_notes` command writing a Markdown file to a folder set in `.env`. Fast-path parsing first, model only for ambiguous phrasing. Include a retention setting like transcripts have.
+
+**Result:** _not done_
+
+## P4. Routines
+> Add routines defined in `data/routines.json`, for example "study mode": open a named workspace, set volume and brightness, start media. A routine is a list of existing tool actions, each keeping its own risk level, so a destructive step still asks for confirmation. Say "run study mode" or "start my study routine". Report each step's result in one spoken sentence. Validate the file at startup with clear errors, and add an example file and tests.
+
+**Result:** _not done_
+
+## P5. Evaluation set
+> Create `tests/eval_commands.yaml` with 60+ utterances (including misheard ones like "more sleep jars" and noisy-transcript cases) and the expected route, tool and arguments, or "no action". Add a test that runs them through the router with the model mocked and reports accuracy per category. Add the real misheard phrases from my history as cases (redacted of anything private). CI fails if accuracy drops.
+
+**Result:** _not done_
+
+## P6. Streaming replies
+> Measure first: log time from end of speech to first audio for local and model replies, and show p50 and p95 in settings. Then stream the model's reply, split into sentences, and begin text-to-speech on the first sentence while the rest generates. Keep timeouts, the cost cap, barge-in and conversation memory working. Report before and after numbers.
+
+**Result:** _not done_
+
+## P7. Web-grounded answers
+> Before coding, check the current price and limits for Gemini Google Search grounding on my configured model and report them to me. Then add grounding only for questions that need current information, using a keyword check first so most requests don't use it. Count grounded calls separately in the cost ledger with its own daily cap. Say aloud that the answer came from the web, with the source name when available. Make it off by default in `.env`.
+
+**Result:** _not done_
+
+## P8. "What's on my screen?"
+> Add a tool that captures the active window or screen only when I ask ("what's on my screen", "explain this error"). Show a clear HUD indicator while capturing, send the image to the model, never write it to disk, and exclude it from conversation memory. Downscale to keep cost low. Add a setting to disable it and a confirmation the first time per session.
+
+**Result:** _not done_
+
+## P9. Clipboard actions
+> Add "summarize my clipboard", "read my clipboard" and "rewrite my clipboard more formally". Only read the clipboard on request, truncate to a safe length, and show on the HUD that the clipboard was sent to the cloud model. If it looks like a password or key, refuse and say why.
+
+**Result:** _not done_
+
+## P10. Spoken alerts
+> Optional proactive alerts, off by default: battery under 15% unplugged, disk under 10 GB, and finished timers (P2). Speak only when idle, at most once per hour per alert, never during a follow-up window, and obey a quiet hours setting. Tests for cooldowns and quiet hours.
+
+**Result:** _not done_
+
+---
+
+## Real-device checks
+- [ ] Timer fires while music is playing and while Jarvis is mid-reply
+- [ ] Routine runs correctly, and a destructive step still asks
+- [ ] Screen capture indicator shows, and nothing is stored
+- [ ] Grounded answer is labeled and counted separately in cost
