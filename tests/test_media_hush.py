@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from backend.system_tools import media_focus
+from backend.system_tools import media_focus, media_hush
 from backend.system_tools.media_focus import control_media_focus
 from backend.system_tools.media_hush import MediaHush
 
@@ -155,7 +156,11 @@ def test_commands_work_normally_when_nothing_was_paused(
     assert len(keys) == 1
 
 
-def test_background_thread_puts_everything_back_on_close(desk: _Desk) -> None:
+def test_background_thread_puts_everything_back_on_close(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(media_hush, "_com_scope", nullcontext)  # CI has no Windows audio packages
+
     class _ClosingPlayers(_Players):
         def close(self) -> None:
             self.words.append("closed")
