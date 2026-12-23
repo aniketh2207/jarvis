@@ -293,6 +293,7 @@ def test_salutation_and_sir_instruction() -> None:
 
 
 def test_capture_utterance_handles_quiet_mic_levels(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("openwakeword")
     from backend.audio import wake_word
 
     monkeypatch.setattr(wake_word, "play_wake_chime", lambda **kwargs: None)
@@ -471,6 +472,7 @@ def test_process_transcript_never_calls_vertex_on_dismissal(tmp_path: Path) -> N
 
 
 def test_capture_utterance_mutes_mic_during_chime(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("openwakeword")
     from backend.audio import wake_word
 
     stream = SingleAudioStream(sample_rate=16000, channels=1, frame_samples=480)
