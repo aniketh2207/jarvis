@@ -23,6 +23,8 @@ from backend.db.repository import JarvisRepository
 
 logger = logging.getLogger(__name__)
 
+RECENT_ACTIONS_LIMIT = 5
+
 HudState = Literal["idle", "listening", "thinking", "speaking", "error"]
 HUD_STATES = frozenset({"idle", "listening", "thinking", "speaking", "error"})
 
@@ -165,6 +167,7 @@ class HudEventBroadcaster:
         self._voice_loop_alive: bool = False
         self._voice_loop_error: str | None = None
         self._recent_provider: Callable[[int], list[dict[str, Any]]] | None = None
+        self._actions_provider: Callable[[], list[dict[str, Any]]] | None = None
         self._last_audio_emit: float = 0.0
         self.manual_trigger_event = threading.Event()
         self.stop_event = threading.Event()
@@ -189,6 +192,9 @@ class HudEventBroadcaster:
 
     def set_recent_provider(self, provider: Callable[[int], list[dict[str, Any]]]) -> None:
         self._recent_provider = provider
+
+    def set_actions_provider(self, provider: Callable[[], list[dict[str, Any]]]) -> None:
+        self._actions_provider = provider
 
     @property
     def current_state(self) -> HudState:
@@ -309,13 +315,14 @@ class HudEventBroadcaster:
         return payload
 
     def emit_recent(self, limit: int = 3) -> None:
-        """Push the latest interaction history to connected HUD clients over WebSocket."""
+        """Push the latest interactions and tool actions to connected HUD clients over WebSocket."""
         provider = self._recent_provider
         if provider is None or self.client_count() == 0:
             return
         try:
             items = provider(limit)
-            self._dispatch({"type": "recent", "items": items})
+            actions = self._actions_provider() if self._actions_provider is not None else []
+            self._dispatch({"type": "recent", "items": items, "actions": actions})
         except Exception as exc:
             logger.debug("Recent interactions broadcast skipped: %s", exc)
 
@@ -371,6 +378,17 @@ def create_daemon_app(
         lambda limit=3: repository.list_recent_interactions(limit=limit)
     )
 
+    broadcaster.set_actions_provider(
+        lambda: repository.list_recent_tool_calls(limit=RECENT_ACTIONS_LIMIT)
+    )
+
+    def recent_message() -> str:
+        return json.dumps({
+            "type": "recent",
+            "items": repository.list_recent_interactions(limit=3),
+            "actions": repository.list_recent_tool_calls(limit=RECENT_ACTIONS_LIMIT),
+        })
+
     @app.get("/health")
     async def health() -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -412,12 +430,7 @@ def create_daemon_app(
             await websocket.send_text(
                 json.dumps(collect_live_telemetry(repository, settings))
             )
-            await websocket.send_text(
-                json.dumps({
-                    "type": "recent",
-                    "items": repository.list_recent_interactions(limit=3),
-                })
-            )
+            await websocket.send_text(recent_message())
             while True:
                 raw = await websocket.receive_text()
                 try:
@@ -448,12 +461,7 @@ def create_daemon_app(
                         json.dumps(collect_live_telemetry(repository, settings))
                     )
                 elif msg_type == "request_recent":
-                    await websocket.send_text(
-                        json.dumps({
-                            "type": "recent",
-                            "items": repository.list_recent_interactions(limit=3),
-                        })
-                    )
+                    await websocket.send_text(recent_message())
                 elif msg_type == "ping":
                     await websocket.send_text(json.dumps({"type": "pong"}))
         except WebSocketDisconnect:
