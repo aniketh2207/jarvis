@@ -14,6 +14,7 @@ from backend.system_tools.contracts import make_result
 from backend.system_tools.questions import Choice, Question, ask
 
 MAX_SPOKEN_TODOS = 5
+MAX_SPOKEN_NOTES = 5
 SUMMARY_LIMIT = 50
 _ARTICLES = frozenset({"a", "an", "the", "my"})
 _SAME_WORD = {"by": "buy", "bye": "buy", "bi": "buy", "buying": "buy", "bought": "buy"}
@@ -22,7 +23,14 @@ _TODO_MATCH = 0.75
 _Item = TypeVar("_Item")
 
 NoteAction = Literal[
-    "add_note", "add_todo", "complete_todo", "list_todos", "read_last", "export", "summarize"
+    "add_note",
+    "add_todo",
+    "complete_todo",
+    "list_todos",
+    "list_notes",
+    "read_last",
+    "export",
+    "summarize",
 ]
 
 
@@ -50,6 +58,8 @@ def run_note_command(
         return _complete(repository, command, show_text=show_text)
     if command.action == "list_todos":
         return _list_todos(repository)
+    if command.action == "list_notes":
+        return _list_notes(repository)
     if command.action == "read_last":
         notes = repository.list_notes("note", newest_first=True, limit=1)
         message = f"Your last note: {notes[0]['text']}" if notes else "You have no notes, sir."
@@ -77,6 +87,17 @@ def _list_todos(repository: JarvisRepository) -> dict[str, Any]:
     more = f" And {extra} more." if extra > 0 else ""
     count = "1 to-do" if len(todos) == 1 else f"{len(todos)} to-dos"
     return make_result("ok", "todo_list", f"You have {count}, sir. {items}{more}")
+
+
+def _list_notes(repository: JarvisRepository) -> dict[str, Any]:
+    notes = repository.list_notes("note", newest_first=True)
+    if not notes:
+        return make_result("ok", "note_list", "You have no notes, sir.")
+    items = " ".join(f"{i}: {n['text']}." for i, n in enumerate(notes[:MAX_SPOKEN_NOTES], 1))
+    extra = len(notes) - MAX_SPOKEN_NOTES
+    more = f" And {extra} older." if extra > 0 else ""
+    count = "1 note" if len(notes) == 1 else f"{len(notes)} notes"
+    return make_result("ok", "note_list", f"You have {count}, sir. {items}{more}")
 
 
 def _words(text: str) -> str:

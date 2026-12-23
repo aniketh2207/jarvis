@@ -26,6 +26,9 @@ data/*.sqlite*
 # Your own routines (data/routines.example.json is the shared example)
 data/routines.json
 
+# Apps muted while Jarvis is busy (only exists for that moment, or after a crash)
+data/muted_apps.json
+
 # Logs & OS artifacts
 logs/
 *.log

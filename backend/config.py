@@ -50,6 +50,15 @@ def _parse_stt_device(raw: str) -> STTDevice:
     return value  # type: ignore[return-value]
 
 
+def _parse_bool(name: str, default: str) -> bool:
+    value = os.getenv(name, default).strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"{name} must be a boolean, got {value!r}")
+
+
 def _is_loopback_host(host: str) -> bool:
     """Return True only for loopback hostnames/addresses (localhost, 127.0.0.0/8, ::1)."""
     normalized = host.strip().lower()
@@ -101,6 +110,7 @@ class Settings:
     chirp_free_tier_chars_per_month: int = CHIRP_FREE_TIER_CHARS_PER_MONTH
     transcript_retention_days: int = 30
     barge_in_enabled: bool = True
+    quiet_media: bool = True
     notes_export_dir: Path | None = None
     notes_retention_days: int = 0
 
@@ -196,14 +206,6 @@ def load_settings(env_path: Path | None = None) -> Settings:
     if notes_retention_days < 0:
         raise ValueError("NOTES_RETENTION_DAYS cannot be negative (0 keeps notes forever)")
 
-    raw_barge_in = os.getenv("BARGE_IN_ENABLED", "true").strip().lower()
-    if raw_barge_in in ("1", "true", "yes", "on"):
-        barge_in_enabled = True
-    elif raw_barge_in in ("0", "false", "no", "off"):
-        barge_in_enabled = False
-    else:
-        raise ValueError(f"BARGE_IN_ENABLED must be a boolean, got {raw_barge_in!r}")
-
     return Settings(
         project_root=PROJECT_ROOT,
         db_path=db_path,
@@ -232,7 +234,8 @@ def load_settings(env_path: Path | None = None) -> Settings:
         hud_ws_host=hud_ws_host,
         hud_ws_port=hud_ws_port,
         transcript_retention_days=transcript_retention_days,
-        barge_in_enabled=barge_in_enabled,
+        barge_in_enabled=_parse_bool("BARGE_IN_ENABLED", default="true"),
+        quiet_media=_parse_bool("QUIET_MEDIA", default="true"),
         notes_export_dir=notes_export_dir,
         notes_retention_days=notes_retention_days,
     )

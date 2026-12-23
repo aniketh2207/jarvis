@@ -35,6 +35,8 @@ from backend.router.fast_path import (  # noqa: E402
     format_confirmation_question,
 )
 from backend.system_tools.contracts import ConfirmationGate  # noqa: E402
+from backend.system_tools.media_focus import set_media_hush  # noqa: E402
+from backend.system_tools.media_hush import MediaHush  # noqa: E402
 from backend.system_tools.notes import export_notes  # noqa: E402
 from backend.system_tools.routines import load_routines  # noqa: E402
 from backend.system_tools.timers import DueTimerPoller, take_due_announcement  # noqa: E402
@@ -971,6 +973,7 @@ def run_voice_loop(
     max_turns: int = 0,
     input_device: int | None = None,
     debug_wake: bool = False,
+    media_hush: MediaHush | None = None,
     stream_reopen_backoff_s: tuple[float, ...] = _DEFAULT_STREAM_REOPEN_BACKOFF_S,
 ) -> int:
     """Run the single-stream offline wake-word -> STT -> Vertex AI -> TTS loop."""
@@ -1063,6 +1066,8 @@ def run_voice_loop(
                 mic_stream.unmute_input()
             except Exception:
                 pass
+            if media_hush is not None:
+                media_hush.release()
             _emit_state(hud, "error", err_msg)
             _emit_toast(
                 hud,
@@ -1081,6 +1086,8 @@ def run_voice_loop(
                 if manual_trigger is not None:
                     manual_trigger.clear()
                 _emit_state(hud, "idle", "Standing by")
+                if media_hush is not None:
+                    media_hush.release()
                 due_timers.reset()
                 try:
                     detected = wake_session.wait_for_wake_word(
@@ -1099,6 +1106,8 @@ def run_voice_loop(
                 timer_alert = not detected and due_timers.triggered
                 if not detected and (not timer_alert or (stop_fn is not None and stop_fn())):
                     break
+                if media_hush is not None:  # Until standby, including replies and follow-ups
+                    media_hush.hush()
 
                 mic_level_cb = (
                     (lambda lvl: hud.emit_audio_level(lvl, source="mic")) if hud is not None else None
@@ -1338,6 +1347,8 @@ def run_voice_loop(
                 fast_path.cancel_pending(reason="shutdown")
             wake_session.close()
     finally:
+        if media_hush is not None:
+            media_hush.release()
         mic_stream.stop()
 
     return 0
@@ -1354,6 +1365,7 @@ def run_daemon(
     max_turns: int = 0,
     input_device: int | None = None,
     debug_wake: bool = False,
+    media_hush: MediaHush | None = None,
 ) -> int:
     """Start the voice loop in a worker thread and serve the FastAPI WebSocket daemon."""
     import uvicorn
@@ -1374,6 +1386,7 @@ def run_daemon(
                 max_turns=max_turns,
                 input_device=input_device,
                 debug_wake=debug_wake,
+                media_hush=media_hush,
             )
         except Exception as exc:
             err_msg = f"Voice loop crashed: {type(exc).__name__}: {exc}"
@@ -1585,29 +1598,39 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    if args.daemon:
-        return run_daemon(
+    media_hush: MediaHush | None = None
+    if settings.quiet_media and sys.platform == "win32":
+        media_hush = MediaHush(settings.db_path.parent / "muted_apps.json")
+        media_hush.start()
+        set_media_hush(media_hush)
+    try:
+        if args.daemon:
+            return run_daemon(
+                settings=settings,
+                repo=repo,
+                brain=brain,
+                tts=tts,
+                fast_path=fast_path,
+                ws_port=args.ws_port if args.ws_port is not None else settings.hud_ws_port,
+                max_turns=args.max_turns,
+                input_device=args.input_device,
+                debug_wake=args.debug_wake,
+                media_hush=media_hush,
+            )
+        return run_voice_loop(
             settings=settings,
             repo=repo,
             brain=brain,
             tts=tts,
             fast_path=fast_path,
-            ws_port=args.ws_port if args.ws_port is not None else settings.hud_ws_port,
             max_turns=args.max_turns,
             input_device=args.input_device,
             debug_wake=args.debug_wake,
+            media_hush=media_hush,
         )
-
-    return run_voice_loop(
-        settings=settings,
-        repo=repo,
-        brain=brain,
-        tts=tts,
-        fast_path=fast_path,
-        max_turns=args.max_turns,
-        input_device=args.input_device,
-        debug_wake=args.debug_wake,
-    )
+    finally:
+        if media_hush is not None:
+            media_hush.close()
 
 
 if __name__ == "__main__":

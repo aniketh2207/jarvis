@@ -8,6 +8,7 @@ import sys
 from typing import Any
 
 from backend.system_tools.contracts import make_result
+from backend.system_tools.media_hush import MediaHush
 
 VK_MEDIA_NEXT_TRACK = 0xB0
 VK_MEDIA_PREV_TRACK = 0xB1
@@ -44,6 +45,15 @@ _MEDIA_KEYS = {
     "previous_track": (VK_MEDIA_PREV_TRACK, "Returned to the previous track, sir."),
     "stop_media": (VK_MEDIA_STOP, "Stopped media playback, sir."),
 }
+
+
+_media_hush: MediaHush | None = None
+
+
+def set_media_hush(hush: MediaHush | None) -> None:
+    """Let spoken play and pause commands know about media paused while Jarvis is busy."""
+    global _media_hush
+    _media_hush = hush
 
 
 def _send_virtual_key(vk_code: int) -> None:
@@ -105,6 +115,11 @@ def control_media_focus(
 ) -> dict[str, Any]:
     """Execute Win32 media keys, confirmation-gated lock screen, or Focus Assist toggle."""
     act = action.strip().lower()
+
+    settled = _media_hush.request(act) if _media_hush is not None else None
+    if settled is not None:  # Takes effect when Jarvis returns to standby
+        message = "Resuming media playback, sir." if settled == "play" else "Paused media playback, sir."
+        return make_result("ok", f"media_{act}", message, {"key_sent": False})
 
     if act in ("play", "pause"):
         playback_status = _get_media_playback_status()

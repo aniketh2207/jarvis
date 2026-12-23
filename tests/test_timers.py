@@ -366,6 +366,7 @@ class _Loop:
         tts_error: bool = False,
     ) -> None:
         self.events: list[str] = []
+        self.media: list[tuple[str, int]] = []
         self.hud = HudEventBroadcaster()
         loop = self
 
@@ -437,6 +438,10 @@ class _Loop:
             tts=_TTS(),  # type: ignore[arg-type]
             fast_path=FastPathRouter(repository=repo, confirmation_gate=ConfirmationGate()),
             hud=self.hud,
+            media_hush=SimpleNamespace(  # type: ignore[arg-type]
+                hush=lambda: loop.media.append(("hush", len(loop.events))),
+                release=lambda: loop.media.append(("release", len(loop.events))),
+            ),
         )
 
 
@@ -458,6 +463,20 @@ def test_due_timer_waits_for_the_current_turn_to_finish(
     assert loop.events[0] == "listen"
     assert "has finished" in loop.events[1]
     assert loop.events[2:5] == ["listen", "chime", SPOKEN]
+
+
+def test_media_stays_quiet_until_standby(
+    repo: JarvisRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _add_due(repo)
+    loop = _Loop(
+        repo, tmp_path, monkeypatch, wakes=["wake", "timer"], replies=["how long is left"]
+    )
+    assert loop.events[2] == "listen"  # The follow-up window is part of the first turn
+    end = len(loop.events)
+    assert loop.media[:5] == [
+        ("release", 0), ("hush", 0), ("release", 3), ("hush", 3), ("release", end)
+    ]  # fmt: skip
 
 
 def test_unanswered_timer_repeats_once(

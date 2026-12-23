@@ -34,12 +34,14 @@ class _Jarvis:
         )
         self.executor = ToolExecutor(repository=self.repo, confirmation_gate=gate)
         self.sent: list[tuple[str, Any]] = []
+        self.instructions: list[str] = []
         self.spoken: list[str] = []
         jarvis = self
 
         class _Models:
             def generate_content(self, *, model: str, contents: Any, config: Any) -> Any:
                 jarvis.sent.append((str(contents), config.tools))
+                jarvis.instructions.append(config.system_instruction)
                 return SimpleNamespace(
                     text="Summary with Zebra, sir.", function_calls=[], candidates=[], usage_metadata=None
                 )
@@ -93,6 +95,9 @@ def jarvis(tmp_path: Path) -> _Jarvis:
         ("Mark buy milk as done.", NoteCommand("complete_todo", "buy milk")),
         ("cross buy milk off my list", NoteCommand("complete_todo", "buy milk")),
         ("Read my last note.", NoteCommand("read_last")),
+        ("What are my notes?", NoteCommand("list_notes")),
+        ("Read all my notes", NoteCommand("list_notes")),
+        ("what's in my notes", NoteCommand("list_notes")),
         ("Export my notes.", NoteCommand("export")),
         ("Summarize my notes", NoteCommand("summarize")),
         ("add 5 minutes to the timer", None),
@@ -219,7 +224,7 @@ def test_note_text_stays_out_of_history_memory_and_audit_log(jarvis: _Jarvis) ->
 
 def test_model_can_write_but_never_read_notes(jarvis: _Jarvis) -> None:
     jarvis.repo.add_note("todo", SECRET)
-    for op in ("list_todos", "read_last", "export", "summarize"):
+    for op in ("list_todos", "list_notes", "read_last", "export", "summarize"):
         result = jarvis.executor.execute("write_note", {"operation": op, "text": ""})
         assert result["status"] == "error" and "Zebra" not in str(result)
     missed = jarvis.executor.execute(
@@ -250,9 +255,23 @@ def test_summary_is_the_only_way_notes_reach_the_model(jarvis: _Jarvis) -> None:
     contents, tools = jarvis.sent[0]
     assert "Zebra" in contents
     assert tools is None  # Text inside a note cannot trigger an action
+    assert "no tools" not in jarvis.instructions[0]  # Not told to refuse, as for other requests
 
     jarvis.say("what did you just say")  # Neither the notes nor the summary are sent again
     assert "Zebra" not in jarvis.sent[1][0]
+    assert "no tools" in jarvis.instructions[1]
+
+
+def test_reading_all_notes_stays_local(jarvis: _Jarvis) -> None:
+    assert jarvis.say("what are my notes") == "You have no notes, sir."
+    for number in range(1, 7):
+        jarvis.repo.add_note("note", f"note {number}")
+    assert jarvis.say("what are my notes") == (
+        "You have 6 notes, sir. 1: note 6. 2: note 5. 3: note 4. 4: note 3. 5: note 2. "
+        "And 1 older."
+    )
+    assert jarvis.sent == []
+    assert "note 6" not in str(jarvis.repo.list_recent_interactions(50))
 
 
 def test_a_note_cancels_a_pending_confirmation(jarvis: _Jarvis) -> None:

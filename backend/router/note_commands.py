@@ -51,6 +51,11 @@ _PATTERNS: tuple[tuple[str, str], ...] = (
         r"(?:my\s+|the\s+)?(?:last|latest|most\s+recent)\s+note",
         "read_last",
     ),
+    (
+        r"(?:what(?:'s|s|\s+is|\s+are)|read|read\s+me|read\s+out|list|show|show\s+me|check|"
+        r"tell\s+me)\s+(?:in\s+)?(?:all\s+)?(?:of\s+)?(?:my|the)\s+(?:saved\s+)?notes",
+        "list_notes",
+    ),
     (rf"export\s+(?:all\s+)?{_MY}(?:notes(?:\s+and\s+{_LIST})?|{_LIST})", "export"),
     (
         r"(?:summari[sz]e|sum\s+up|give\s+me\s+a\s+summary\s+of)\s+(?:all\s+)?"

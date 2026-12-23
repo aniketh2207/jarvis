@@ -59,6 +59,7 @@ ACTION_RISKS: dict[tuple[str, str], RiskLevel] = {
     ("notes", "complete_todo"): "reversible",
     ("notes", "export"): "reversible",
     ("notes", "list_todos"): "read",
+    ("notes", "list_notes"): "read",
     ("notes", "read_last"): "read",
     ("notes", "summarize"): "read",
     ("database", "cost_summary"): "read",
