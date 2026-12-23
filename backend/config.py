@@ -111,6 +111,7 @@ class Settings:
     transcript_retention_days: int = 30
     barge_in_enabled: bool = True
     quiet_media: bool = True
+    echo_cancel: bool = True
     notes_export_dir: Path | None = None
     notes_retention_days: int = 0
 
@@ -236,6 +237,7 @@ def load_settings(env_path: Path | None = None) -> Settings:
         transcript_retention_days=transcript_retention_days,
         barge_in_enabled=_parse_bool("BARGE_IN_ENABLED", default="true"),
         quiet_media=_parse_bool("QUIET_MEDIA", default="true"),
+        echo_cancel=_parse_bool("ECHO_CANCEL", default="true"),
         notes_export_dir=notes_export_dir,
         notes_retention_days=notes_retention_days,
     )

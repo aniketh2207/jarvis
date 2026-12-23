@@ -19,6 +19,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from backend.audio.echo_cancel import EchoCanceller, SpeakerCapture  # noqa: E402
 from backend.audio.stream import SingleAudioStream  # noqa: E402
 from backend.audio.stt import SpeechToText, build_vocabulary_hint  # noqa: E402
 from backend.audio.tts import ChirpTTS  # noqa: E402
@@ -974,6 +975,7 @@ def run_voice_loop(
     input_device: int | None = None,
     debug_wake: bool = False,
     media_hush: MediaHush | None = None,
+    echo_canceller: EchoCanceller | None = None,
     stream_reopen_backoff_s: tuple[float, ...] = _DEFAULT_STREAM_REOPEN_BACKOFF_S,
 ) -> int:
     """Run the single-stream offline wake-word -> STT -> Vertex AI -> TTS loop."""
@@ -1037,6 +1039,7 @@ def run_voice_loop(
             vad_silence_timeout_s=settings.vad_silence_timeout_s,
             max_utterance_seconds=settings.max_utterance_seconds,
             speech_start_timeout_s=settings.speech_start_timeout_s,
+            echo_canceller=echo_canceller,
         )
         barge_in_factory = (
             (
@@ -1366,6 +1369,7 @@ def run_daemon(
     input_device: int | None = None,
     debug_wake: bool = False,
     media_hush: MediaHush | None = None,
+    echo_canceller: EchoCanceller | None = None,
 ) -> int:
     """Start the voice loop in a worker thread and serve the FastAPI WebSocket daemon."""
     import uvicorn
@@ -1387,6 +1391,7 @@ def run_daemon(
                 input_device=input_device,
                 debug_wake=debug_wake,
                 media_hush=media_hush,
+                echo_canceller=echo_canceller,
             )
         except Exception as exc:
             err_msg = f"Voice loop crashed: {type(exc).__name__}: {exc}"
@@ -1603,6 +1608,12 @@ def main(argv: list[str] | None = None) -> int:
         media_hush = MediaHush(settings.db_path.parent / "muted_apps.json")
         media_hush.start()
         set_media_hush(media_hush)
+    speaker: SpeakerCapture | None = None
+    echo_canceller: EchoCanceller | None = None
+    if settings.echo_cancel and sys.platform == "win32":
+        speaker = SpeakerCapture()
+        speaker.start()
+        echo_canceller = EchoCanceller(speaker)
     try:
         if args.daemon:
             return run_daemon(
@@ -1616,6 +1627,7 @@ def main(argv: list[str] | None = None) -> int:
                 input_device=args.input_device,
                 debug_wake=args.debug_wake,
                 media_hush=media_hush,
+                echo_canceller=echo_canceller,
             )
         return run_voice_loop(
             settings=settings,
@@ -1627,10 +1639,13 @@ def main(argv: list[str] | None = None) -> int:
             input_device=args.input_device,
             debug_wake=args.debug_wake,
             media_hush=media_hush,
+            echo_canceller=echo_canceller,
         )
     finally:
         if media_hush is not None:
             media_hush.close()
+        if speaker is not None:
+            speaker.close()
 
 
 if __name__ == "__main__":

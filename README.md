@@ -54,6 +54,7 @@ Key settings:
 - `SPEECH_START_TIMEOUT_S`: seconds after the wake chime to start speaking (default `2.5`).
 - `BARGE_IN_ENABLED`: allow interrupting spoken replies with the wake word on the single mic stream (default `true`; set `false` if loud speakers self-trigger).
 - `QUIET_MEDIA`: mute and pause other apps whenever Jarvis is not on standby (default `true`).
+- `ECHO_CANCEL`: remove the speakers' sound from the mic while waiting for the wake word (default `true`; it needs a few seconds of media to learn the room).
 - `TRANSCRIPT_RETENTION_DAYS`: older transcript/error text is redacted at startup while preserving `cost_ledger` totals (default `30`).
 - `NOTES_EXPORT_DIR`: folder for "export my notes" and `--export-notes` (empty turns exporting off).
 - `NOTES_RETENTION_DAYS`: delete notes and finished to-dos after this many days (default `0`, keep them; open to-dos always stay).
@@ -116,7 +117,7 @@ The HUD window intentionally uses `focus: false` and `WS_EX_NOACTIVATE` so it ne
 - **Media:** "play", "pause", "play pause", "next track", "previous track", "stop music"
 - **Apps & Workspaces:** "open notepad", "open jarvis workspace", "close Chrome" (destructive actions require direct yes/no confirmation within 8 seconds)
 - **Timers & reminders:** "set a timer for 10 minutes", "remind me to drink water in 30 minutes", "how long is left", "add 5 minutes to the timer", "change the timer to 20 minutes", "rename the timer to pasta", "snooze", "cancel the timer"
-- **Notes & to-dos:** "note that the wifi code changed", "add buy milk to my to-do list", "what are my to-dos", "mark buy milk done", "what are my notes", "read my last note", "export my notes", "summarize my notes"
+- **Notes & to-dos:** "note that the wifi code changed", "add buy milk to my to-do list", "what are my to-dos", "mark buy milk done" (also finds notes), "what are my notes", "read my last note", "export my notes", "summarize my notes"
 - **Routines:** "run study mode", "start my study routine", "switch off study mode" (puts volume and brightness back), "what routines do I have"
 - **Status:** "system status", "cpu usage", "check battery and ram usage"
 - **Compound / open-ended:** routed to Vertex AI with the last 4 text exchanges (2-minute idle expiry, RAM only)
@@ -125,7 +126,7 @@ The HUD window intentionally uses `focus: false` and `WS_EX_NOACTIVATE` so it ne
 
 - Every tool action has a risk level (`read`, `reversible`, `destructive`) in `backend/system_tools/risk.py`; actions without one are refused.
 - Destructive actions (locking the screen, closing a browser, Terminal or Notepad) use a Python-only confirmation gate that the LLM cannot bypass. Confirmations apply strictly to the reply immediately following the question.
-- No raw microphone audio or TTS audio is ever written to disk.
+- No raw microphone, speaker or TTS audio is ever written to disk.
 - No LLM-generated strings are ever passed to shell commands or PowerShell.
 - Timers and reminders are stored only in the local database and deleted once answered or cancelled. A finished one is spoken when Jarvis is idle, repeated once after 60 seconds, then shown on the HUD until dismissed. Reminder words are sent to Google Cloud to be spoken.
 - While Jarvis is listening, thinking or speaking, every app making sound is muted and players that support Windows media controls are paused (others, such as VLC, keep playing silently). This includes calls. Both are undone on standby. Muted apps are listed in `data/muted_apps.json` for that moment so they can be unmuted after a crash.

@@ -10,11 +10,14 @@ from typing import Callable, Protocol
 
 import numpy as np
 
+from backend.audio.echo_cancel import EchoCanceller
 from backend.audio.stream import SingleAudioStream
 
 logger = logging.getLogger(__name__)
 
 
+# What is left of media after echo cancelling is slightly more often mistaken for the wake word
+CLEANED_SOUND_MIN_SCORE = 0.35
 PRE_SPEECH_CHUNKS = 12  # 360 ms at 30 ms per chunk
 WAKE_TAIL_CHUNKS = 8
 CHIME_WINDOW_CHUNKS = 40  # The chime is over by then, even with a slow speaker
@@ -89,6 +92,7 @@ class _OpenWakeWordEngine:
         from openwakeword.model import Model
 
         self.threshold = threshold
+        self.min_score = 0.0
         self.chunk_samples = 1280  # 80 ms @ 16 kHz
         self.name = "openwakeword:hey_jarvis"
         self.last_score = 0.0
@@ -120,7 +124,7 @@ class _OpenWakeWordEngine:
         score = self.predict_score(pcm_int16)
         if now < self._cooldown_until:
             return False
-        if score >= self.threshold:
+        if score >= max(self.threshold, self.min_score):
             self._cooldown_until = now + 1.5
             self._model.reset()
             return True
@@ -193,10 +197,12 @@ class WakeWordSession:
         vad_silence_timeout_s: float = 1.3,
         max_utterance_seconds: float = 15.0,
         speech_start_timeout_s: float = 2.5,
+        echo_canceller: EchoCanceller | None = None,
     ) -> None:
         from openwakeword.vad import VAD
 
         self.stream = stream
+        self.echo_canceller = echo_canceller
         self.detector = _create_wake_engine(engine, picovoice_access_key, sensitivity)
         self.vad = VAD()
         self.vad_frame_samples = 480  # 30 ms @ 16 kHz
@@ -235,6 +241,8 @@ class WakeWordSession:
             frame = self.stream.read_frame(timeout=0.25)
             if frame is None:
                 continue
+            if self.echo_canceller is not None:
+                frame = self.echo_canceller.process(frame, self.stream.last_frame_start)
 
             acc = np.concatenate([acc, frame]) if acc.size else frame
             while acc.shape[0] >= chunk_size:
@@ -252,6 +260,10 @@ class WakeWordSession:
                     if wake_gain > 1.05
                     else chunk
                 )
+                if self.echo_canceller is not None:
+                    self.detector.min_score = (
+                        CLEANED_SOUND_MIN_SCORE if self.echo_canceller.is_removing else 0.0
+                    )
                 triggered = self.detector.process_chunk(wake_chunk)
                 if debug:
                     score = float(getattr(self.detector, "last_score", 0.0))
