@@ -178,3 +178,11 @@ def test_audit_log_has_no_transcript_column_and_failures_are_logged(jarvis: _Jar
     finally:
         conn.close()
     assert columns == {"id", "timestamp", "tool", "action", "risk", "confirmed", "status"}
+
+
+def test_a_second_destructive_request_replaces_the_first(jarvis: _Jarvis) -> None:
+    jarvis.router.route("close chrome")
+    second = jarvis.router.route("close edge")
+    assert second is not None and second.result["message"] == "Close Edge? Yes or no."
+    jarvis.router.route("yes")
+    assert jarvis.calls == [("close", "edge", True)]

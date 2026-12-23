@@ -80,6 +80,22 @@ python -m backend.main --list-workspaces
 python -m backend.main --list-devices
 ```
 
+### Routines (optional)
+
+Copy `data/routines.example.json` to `data/routines.json`, edit it, and restart Jarvis. Mistakes in the file are listed at startup, and only the routines containing them are skipped.
+
+A routine is a list of steps run in order:
+
+| `tool` | `action` | Also needs |
+| --- | --- | --- |
+| `volume` | `set`, `increase`, `decrease`, `mute`, `unmute` | `level` (0 to 100), except for mute and unmute |
+| `brightness` | `set`, `increase`, `decrease` | `level` (0 to 100) |
+| `media_focus` | `play`, `pause`, `play_pause`, `next_track`, `prev_track`, `stop_media`, `focus_assist`, `lock_screen` | |
+| `workspace` | `open` | `target`: a registered workspace |
+| `apps` | `open`, `close` | `target`: an allowlisted app |
+
+A step that would normally ask first, such as closing Chrome, still asks. Any answer other than yes stops the routine there.
+
 ### Floating HUD (optional)
 
 ```powershell
@@ -99,6 +115,7 @@ The HUD window intentionally uses `focus: false` and `WS_EX_NOACTIVATE` so it ne
 - **Apps & Workspaces:** "open notepad", "open jarvis workspace", "close Chrome" (destructive actions require direct yes/no confirmation within 8 seconds)
 - **Timers & reminders:** "set a timer for 10 minutes", "remind me to drink water in 30 minutes", "how long is left", "add 5 minutes to the timer", "change the timer to 20 minutes", "rename the timer to pasta", "snooze", "cancel the timer"
 - **Notes & to-dos:** "note that the wifi code changed", "add buy milk to my to-do list", "what are my to-dos", "mark buy milk done", "read my last note", "export my notes", "summarize my notes"
+- **Routines:** "run study mode", "start my study routine", "what routines do I have"
 - **Status:** "system status", "cpu usage", "check battery and ram usage"
 - **Compound / open-ended:** routed to Vertex AI with the last 4 text exchanges (2-minute idle expiry, RAM only)
 

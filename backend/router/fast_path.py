@@ -19,6 +19,13 @@ from backend.system_tools.media_focus import control_media_focus
 from backend.system_tools.notes import notes_for_summary, run_note_command
 from backend.system_tools.performance import get_performance_status
 from backend.system_tools.risk import ToolRunner
+from backend.system_tools.routines import (
+    Routine,
+    RoutineBook,
+    RoutineStep,
+    join_phrases,
+    short_name,
+)
 from backend.system_tools.timers import run_timer_command
 from backend.system_tools.volume import control_volume
 from backend.system_tools.workspace import open_workspace
@@ -100,6 +107,15 @@ class FastPathMatch:
     private: bool = False  # Keep the words out of the model's memory and the history
 
 
+@dataclass(frozen=True)
+class _PausedRoutine:
+    """A routine waiting for a yes or no before its next step."""
+
+    pending: PendingConfirmation
+    routine: Routine
+    step_index: int
+
+
 class FastPathRouter:
     """Matches strict single-intent commands locally in Python (<50 ms, ₹0)."""
 
@@ -109,11 +125,14 @@ class FastPathRouter:
         repository: JarvisRepository,
         confirmation_gate: ConfirmationGate,
         notes_export_dir: Path | None = None,
+        routines: RoutineBook | None = None,
     ) -> None:
         self.repository = repository
         self.confirmation_gate = confirmation_gate
         self.runner = ToolRunner(repository=repository, confirmation_gate=confirmation_gate)
         self.notes_export_dir = notes_export_dir
+        self.routines = routines or RoutineBook()
+        self._paused_routine: _PausedRoutine | None = None
         self._reprompted_pending: PendingConfirmation | None = None
 
     def cancel_pending(self, reason: str = "cancelled") -> PendingConfirmation | None:
@@ -121,6 +140,29 @@ class FastPathRouter:
         pending = self.confirmation_gate.pop_active()
         self._reprompted_pending = None
         return pending
+
+    def _drop_if_waiting(self, pending: PendingConfirmation) -> None:
+        """Drop an old question, but keep a new one the latest command has just asked."""
+        if self.confirmation_gate.get_active() is pending:
+            self.confirmation_gate.pop_active()
+        self._reprompted_pending = None
+
+    def _paused_at(self, pending: PendingConfirmation) -> _PausedRoutine | None:
+        """Return the routine this question belongs to, if any."""
+        paused = self._paused_routine
+        return paused if paused is not None and paused.pending is pending else None
+
+    def _cancelled(self, pending: PendingConfirmation, reason: str) -> dict[str, Any]:
+        message = "Cancelled, sir."
+        paused = self._paused_at(pending)
+        if paused is not None and paused.step_index + 1 < len(paused.routine.steps):
+            message = f"Cancelled, sir, along with the rest of {paused.routine.name}."
+        return make_result(
+            "ok",
+            "confirmation_cancelled",
+            message,
+            {"cancelled_action": pending.action, "reason": reason},
+        )
 
     def _shorten_confirmation_prompt(self, result: dict[str, Any]) -> dict[str, Any]:
         """Replace a held action's message with the short yes/no question."""
@@ -226,6 +268,8 @@ class FastPathRouter:
         if is_confirm:
             self._reprompted_pending = None
             res = self.runner.run_confirmed(lambda: self._execute_pending(pending))
+            if (paused := self._paused_at(pending)) is not None:
+                res = self._run_routine(paused.routine, paused.step_index, confirmed=res)
             return (
                 True,
                 FastPathMatch(
@@ -243,20 +287,14 @@ class FastPathRouter:
                 True,
                 FastPathMatch(
                     tool_name="confirmation_cancelled",
-                    result=make_result(
-                        "ok",
-                        "confirmation_cancelled",
-                        "Cancelled, sir.",
-                        {"cancelled_action": pending.action, "reason": "rejected"},
-                    ),
+                    result=self._cancelled(pending, "rejected"),
                     latency_ms=(time.perf_counter() - t0) * 1000.0,
                 ),
             )
 
         # 3. Another recognised fast-path command cancels pending and executes that command
         if and_match := self._match_with_and(normalized):
-            self.confirmation_gate.pop_active()
-            self._reprompted_pending = None
+            self._drop_if_waiting(pending)
             return (
                 True,
                 FastPathMatch(
@@ -269,8 +307,7 @@ class FastPathRouter:
         if not is_compound_command(normalized):
             other_match = self._match_single_intent(normalized)
             if other_match is not None:
-                self.confirmation_gate.pop_active()
-                self._reprompted_pending = None
+                self._drop_if_waiting(pending)
                 tool_name, result = other_match
                 result = self._shorten_confirmation_prompt(result)
                 return (
@@ -295,12 +332,7 @@ class FastPathRouter:
                     True,
                     FastPathMatch(
                         tool_name="confirmation_cancelled",
-                        result=make_result(
-                            "ok",
-                            "confirmation_cancelled",
-                            "Cancelled, sir.",
-                            {"cancelled_action": pending.action, "reason": "rejected"},
-                        ),
+                        result=self._cancelled(pending, "rejected"),
                         latency_ms=(time.perf_counter() - t0) * 1000.0,
                     ),
                 )
@@ -334,12 +366,7 @@ class FastPathRouter:
             True,
             FastPathMatch(
                 tool_name="confirmation_cancelled",
-                result=make_result(
-                    "ok",
-                    "confirmation_cancelled",
-                    "Cancelled, sir.",
-                    {"cancelled_action": pending.action, "reason": "unclear_reply"},
-                ),
+                result=self._cancelled(pending, "unclear_reply"),
                 latency_ms=(time.perf_counter() - t0) * 1000.0,
             ),
         )
@@ -390,12 +417,7 @@ class FastPathRouter:
                 self.cancel_pending(reason="silence")
                 return FastPathMatch(
                     tool_name="confirmation_cancelled",
-                    result=make_result(
-                        "ok",
-                        "confirmation_cancelled",
-                        "Cancelled, sir.",
-                        {"cancelled_action": pending.action, "reason": "silence"},
-                    ),
+                    result=self._cancelled(pending, "silence"),
                     latency_ms=(time.perf_counter() - t0) * 1000.0,
                 )
             return None
@@ -436,7 +458,9 @@ class FastPathRouter:
         )
 
     def _match_with_and(self, text: str) -> tuple[str, dict[str, Any]] | None:
-        """Match "1 hour and 30 minutes" timers and "battery and ram" status checks."""
+        """Match timers ("1 hour and 30 minutes"), routine names and "battery and ram" checks."""
+        if routine_result := self._match_routine(text):
+            return ("routine", routine_result)
         if command := parse_timer_command(text):
             return (
                 "timers",
@@ -447,6 +471,77 @@ class FastPathRouter:
         if perf_pair := self._match_performance_pair(text):
             return ("performance", perf_pair)
         return None
+
+    def _match_routine(self, text: str) -> dict[str, Any] | None:
+        """Handle "run study mode", "start my study routine" and "list my routines"."""
+        if re.fullmatch(
+            r"(?:(?:list|show|whats|what are)\s+)?(?:me\s+)?(?:my|the)\s+routines"
+            r"|(?:list|show)\s+routines|(?:what|which) routines do i have",
+            text,
+        ):
+            names = [routine.name for routine in self.routines.routines.values()]
+            if not names:
+                return self._no_routine("You have no routines yet, sir.")
+            return make_result("ok", "routine_list", f"Your routines: {join_phrases(names)}.")
+
+        m = re.fullmatch(r"(?:run|start|begin|activate|launch|do)\s+(?:(?:my|the)\s+)?(.+)", text)
+        if m is None:
+            return None
+        spoken = m.group(1)
+        routine = self.routines.routines.get(short_name(spoken))
+        if routine is not None and (
+            spoken.endswith((" mode", " routine")) or spoken == normalize_transcript(routine.name)
+        ):
+            return self._run_routine(routine)
+        if spoken.endswith(" routine") and not is_compound_command(spoken):
+            return self._no_routine(f"I don't have a {spoken}, sir.")
+        return None
+
+    def _no_routine(self, message: str) -> dict[str, Any]:
+        if self.routines.errors:
+            message += " The routines file has mistakes, which are listed when Jarvis starts."
+        return make_result("error", "routine", message, {"errors": list(self.routines.errors)})
+
+    def _run_routine(
+        self, routine: Routine, start: int = 0, *, confirmed: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Run steps in order, pausing at one that needs a yes.
+
+        `confirmed` is the result of the step at `start` when the user has just approved it.
+        """
+        phrases: list[str] = []
+        results: list[dict[str, Any]] = []
+        for index, step in enumerate(routine.steps[start:], start):
+            is_confirmed_step = confirmed is not None and index == start
+            result = confirmed if is_confirmed_step else self._run_step(step)
+            assert result is not None
+            pending = self.confirmation_gate.get_active()
+            if result["status"] == "needs_confirmation" and pending is not None:
+                self._paused_routine = _PausedRoutine(pending, routine, index)
+                self._reprompted_pending = None
+                question = format_confirmation_question(pending)
+                so_far = f"{routine.name}: {join_phrases(phrases)}. " if phrases else ""
+                message = so_far[:1].upper() + so_far[1:] + question
+                return {**result, "message": message, "data": {**result["data"], "steps": results}}
+            phrases.append(step.describe(ok=result["status"] == "ok"))
+            results.append(result)
+        self._paused_routine = None
+        status = "ok" if all(r["status"] == "ok" for r in results) else "error"
+        message = f"{routine.name[:1].upper()}{routine.name[1:]}: {join_phrases(phrases)}."
+        return make_result(status, "routine", message, {"steps": results})
+
+    def _run_step(self, step: RoutineStep) -> dict[str, Any]:
+        """Run one step through the same checked methods as a spoken command."""
+        if step.tool == "volume":
+            return self._volume(step.action, step.level)[1]
+        if step.tool == "brightness":
+            return self._brightness(step.action, step.level)[1]
+        if step.tool == "media_focus":
+            return self._media(step.action)[1]
+        if step.tool == "workspace":
+            return self._open_workspace(str(step.target))[1]
+        match = self._app(step.action, str(step.target))
+        return match[1] if match else self.runner.refuse(f"Unknown app '{step.target}'.")
 
     def _match_performance_pair(self, text: str) -> dict[str, Any] | None:
         """Match combined two-metric read-only status queries locally without hitting Vertex AI."""

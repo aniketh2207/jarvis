@@ -36,6 +36,7 @@ from backend.router.fast_path import (  # noqa: E402
 )
 from backend.system_tools.contracts import ConfirmationGate  # noqa: E402
 from backend.system_tools.notes import export_notes  # noqa: E402
+from backend.system_tools.routines import load_routines  # noqa: E402
 from backend.system_tools.timers import DueTimerPoller, take_due_announcement  # noqa: E402
 
 
@@ -1500,11 +1501,18 @@ def main(argv: list[str] | None = None) -> int:
         print(result["data"].get("path") or result["message"])
         return 0 if result["status"] == "ok" else 1
 
+    routines = load_routines(
+        PROJECT_ROOT / "data" / "routines.json", [ws["alias"] for ws in repo.list_workspaces()]
+    )
+    for problem in routines.errors:
+        logger.error("data/routines.json: %s", problem)
+
     confirmation_gate = ConfirmationGate()
     fast_path = FastPathRouter(
         repository=repo,
         confirmation_gate=confirmation_gate,
         notes_export_dir=settings.notes_export_dir,
+        routines=routines,
     )
     tool_executor = ToolExecutor(
         repository=repo,

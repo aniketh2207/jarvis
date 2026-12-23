@@ -23,6 +23,9 @@ data/*.db-wal
 data/*.db-shm
 data/*.sqlite*
 
+# Your own routines (data/routines.example.json is the shared example)
+data/routines.json
+
 # Logs & OS artifacts
 logs/
 *.log
