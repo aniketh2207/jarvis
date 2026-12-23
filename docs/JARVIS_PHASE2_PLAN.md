@@ -47,7 +47,7 @@ P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10. Do P1 before adding more tools.
 ## P3. Quick notes and to-dos
 > Add "note that ...", "add ... to my to-do list", "what are my to-dos", "mark ... done", "read my last note". Store in a local SQLite table, never sent to the model unless I explicitly ask Jarvis to summarize them. Add an `export_notes` command writing a Markdown file to a folder set in `.env`. Fast-path parsing first, model only for ambiguous phrasing. Include a retention setting like transcripts have.
 
-**Result:** _not done_
+**Result:** Done locally on 2026-12-23. Notes are parsed in `backend/router/note_commands.py`, run by `backend/system_tools/notes.py`, and kept in the local `notes` table. Notes handled locally stay out of the command history, action log and conversation memory. The model gets saved notes only for "summarize my notes", with no tools attached. For unusual phrasing the model can add a note or complete a to-do (`write_note`), so that one sentence does reach it and the history; it can never read notes. Export: "export my notes" or `--export-notes`, using `NOTES_EXPORT_DIR`. `NOTES_RETENTION_DAYS` defaults to 0 (keep). Tests: 160 passed. Not verified: real mic and speakers, and a real model summary.
 
 ## P4. Routines
 > Add routines defined in `data/routines.json`, for example "study mode": open a named workspace, set volume and brightness, start media. A routine is a list of existing tool actions, each keeping its own risk level, so a destructive step still asks for confirmation. Say "run study mode" or "start my study routine". Report each step's result in one spoken sentence. Validate the file at startup with clear errors, and add an example file and tests.

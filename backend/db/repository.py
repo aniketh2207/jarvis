@@ -311,6 +311,49 @@ class JarvisRepository:
             (int(include_missed),),
         )
 
+    # ------------------------------------------------------------------
+    # Notes and to-dos (never exposed through the model's read_database tool)
+    # ------------------------------------------------------------------
+    def add_note(self, kind: str, text: str, *, created_at: str | None = None) -> None:
+        self._write(
+            "INSERT INTO notes (kind, text, created_at) VALUES (?, ?, ?)",
+            (kind, text, created_at or _utc_now_iso()),
+        )
+
+    def list_notes(
+        self,
+        kind: str,
+        *,
+        include_done: bool = False,
+        newest_first: bool = False,
+        limit: int = -1,
+    ) -> list[dict[str, Any]]:
+        order = "DESC" if newest_first else "ASC"
+        return self._read(
+            f"SELECT * FROM notes WHERE kind = ? AND (? OR done_at IS NULL) ORDER BY id {order} LIMIT ?",
+            (kind, int(include_done), limit),
+        )
+
+    def complete_todo(self, note_id: int, *, done_at: str | None = None) -> None:
+        self._write(
+            "UPDATE notes SET done_at = ? WHERE id = ? AND kind = 'todo'",
+            (done_at or _utc_now_iso(), note_id),
+        )
+
+    def delete_old_notes(self, retention_days: int, *, now: datetime | None = None) -> int:
+        """Delete old notes and finished to-dos; 0 days keeps everything. Open to-dos stay."""
+        if retention_days <= 0:
+            return 0
+        ref_now = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
+        cutoff = (ref_now - timedelta(days=retention_days)).strftime("%Y-%m-%dT%H:%M:%S")
+        return self._write(
+            """
+            DELETE FROM notes
+            WHERE (kind = 'note' AND created_at < ?) OR (kind = 'todo' AND done_at < ?)
+            """,
+            (cutoff, cutoff),
+        )
+
     def list_recent_errors(self, limit: int = 10) -> list[dict[str, Any]]:
         """Return the most recent failed or unsupported interactions ordered newest-first."""
         conn = get_connection(self.db_path)

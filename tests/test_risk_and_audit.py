@@ -64,6 +64,7 @@ def test_every_action_offered_to_the_model_has_a_risk_level() -> None:
         "manage_app": ("apps", "operation"),
         "get_performance_status": ("performance", "metric"),
         "read_database": ("database", "query_type"),
+        "write_note": ("notes", "operation"),
     }
     for declaration in build_gemini_tool_declarations().function_declarations:
         if declaration.name == "open_workspace":

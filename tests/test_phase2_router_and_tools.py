@@ -222,6 +222,7 @@ def test_vertex_tool_registration_and_function_calling_loop(
         "open_workspace",
         "manage_app",
         "get_performance_status",
+        "write_note",
         "read_database",
     }
     # Ensure LLM schema has no 'confirmed' override parameter

@@ -707,6 +707,7 @@ def test_conversation_memory_order_limit_expiry_and_no_tool_payloads(tmp_path: P
             tool_name="volume",
             result={"status": "ok", "action": "volume_mute", "message": "Muted, sir.", "data": {}},
             latency_ms=1.0,
+            private=False,
         )
         if text == "mute"
         else orig_route(text)

@@ -59,6 +59,14 @@ CREATE TABLE IF NOT EXISTS timers (
     next_announce_at REAL  -- NULL once only the HUD should show it
 );
 
+CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN ('note', 'todo')),
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    done_at TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_interactions_timestamp
     ON interactions(timestamp);
 

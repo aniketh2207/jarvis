@@ -5,15 +5,18 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from backend.db.repository import JarvisRepository
+from backend.router.note_commands import parse_note_command
 from backend.router.normalizer import is_compound_command, normalize_transcript
 from backend.router.timer_commands import parse_timer_command
 from backend.system_tools.apps import manage_app, resolve_app_spec
 from backend.system_tools.brightness import control_brightness
 from backend.system_tools.contracts import ConfirmationGate, PendingConfirmation, make_result
 from backend.system_tools.media_focus import control_media_focus
+from backend.system_tools.notes import notes_for_summary, run_note_command
 from backend.system_tools.performance import get_performance_status
 from backend.system_tools.risk import ToolRunner
 from backend.system_tools.timers import run_timer_command
@@ -94,6 +97,7 @@ class FastPathMatch:
     tool_name: str
     result: dict[str, Any]
     latency_ms: float
+    private: bool = False  # Keep the words out of the model's memory and the history
 
 
 class FastPathRouter:
@@ -104,10 +108,12 @@ class FastPathRouter:
         *,
         repository: JarvisRepository,
         confirmation_gate: ConfirmationGate,
+        notes_export_dir: Path | None = None,
     ) -> None:
         self.repository = repository
         self.confirmation_gate = confirmation_gate
         self.runner = ToolRunner(repository=repository, confirmation_gate=confirmation_gate)
+        self.notes_export_dir = notes_export_dir
         self._reprompted_pending: PendingConfirmation | None = None
 
     def cancel_pending(self, reason: str = "cancelled") -> PendingConfirmation | None:
@@ -338,6 +344,42 @@ class FastPathRouter:
             ),
         )
 
+    def _match_notes(self, raw_transcript: str) -> FastPathMatch | None:
+        """Handle notes locally; a summary of existing notes is left to the model."""
+        t0 = time.perf_counter()
+        command = parse_note_command(raw_transcript)
+        if command is None:
+            return None
+        if command.action == "summarize":
+            if notes_for_summary(self.repository):
+                return None
+            result = make_result("ok", "notes_summary", "You have no notes to summarize, sir.")
+        else:
+            result = self.runner.run(
+                "notes",
+                command.action,
+                lambda: run_note_command(
+                    self.repository, command, export_dir=self.notes_export_dir
+                ),
+            )
+        return FastPathMatch(
+            tool_name="notes",
+            result=result,
+            latency_ms=(time.perf_counter() - t0) * 1000.0,
+            private=True,
+        )
+
+    def notes_to_summarize(self, raw_transcript: str) -> str | None:
+        """Return the notes text only when the user asked for a summary of it."""
+        command = parse_note_command(raw_transcript)
+        if command is None or command.action != "summarize":
+            return None
+        text = notes_for_summary(self.repository)
+        self.runner.run(
+            "notes", "summarize", lambda: make_result("ok", "notes_summary", "Notes shared.")
+        )
+        return text or None
+
     def route(self, raw_transcript: str) -> FastPathMatch | None:
         """Attempt deterministic local routing; return None to fall through to Vertex AI."""
         t0 = time.perf_counter()
@@ -357,6 +399,11 @@ class FastPathRouter:
                     latency_ms=(time.perf_counter() - t0) * 1000.0,
                 )
             return None
+
+        # Notes may contain any words, so they are matched first; one also drops a pending question
+        if (note_match := self._match_notes(raw_transcript)) is not None:
+            self.cancel_pending(reason="other_command")
+            return note_match
 
         # Check active confirmation gate first (applies strictly to the direct reply)
         handled, pending_res = self._handle_pending_confirmation(normalized)

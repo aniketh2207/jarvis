@@ -61,7 +61,7 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
-def _resolve_db_path(raw: str, root: Path) -> Path:
+def _resolve_path(raw: str, root: Path) -> Path:
     candidate = Path(raw.strip())
     if not candidate.is_absolute():
         candidate = root / candidate
@@ -101,6 +101,8 @@ class Settings:
     chirp_free_tier_chars_per_month: int = CHIRP_FREE_TIER_CHARS_PER_MONTH
     transcript_retention_days: int = 30
     barge_in_enabled: bool = True
+    notes_export_dir: Path | None = None
+    notes_retention_days: int = 0
 
 
 def load_settings(env_path: Path | None = None) -> Settings:
@@ -109,7 +111,7 @@ def load_settings(env_path: Path | None = None) -> Settings:
     if target_env.exists():
         load_dotenv(dotenv_path=target_env, override=False)
 
-    db_path = _resolve_db_path(os.getenv("DB_PATH", "./data/jarvis.db"), PROJECT_ROOT)
+    db_path = _resolve_path(os.getenv("DB_PATH", "./data/jarvis.db"), PROJECT_ROOT)
     stt_device = _parse_stt_device(os.getenv("STT_DEVICE", "cuda"))
     stt_model = os.getenv("STT_MODEL", "distil-medium.en").strip()
     stt_compute_type = os.getenv("STT_COMPUTE_TYPE", "int8").strip()
@@ -188,6 +190,12 @@ def load_settings(env_path: Path | None = None) -> Settings:
     if transcript_retention_days < 1:
         raise ValueError("TRANSCRIPT_RETENTION_DAYS must be at least 1")
 
+    raw_notes_dir = os.getenv("NOTES_EXPORT_DIR", "").strip()
+    notes_export_dir = _resolve_path(raw_notes_dir, PROJECT_ROOT) if raw_notes_dir else None
+    notes_retention_days = int(os.getenv("NOTES_RETENTION_DAYS", "0"))
+    if notes_retention_days < 0:
+        raise ValueError("NOTES_RETENTION_DAYS cannot be negative (0 keeps notes forever)")
+
     raw_barge_in = os.getenv("BARGE_IN_ENABLED", "true").strip().lower()
     if raw_barge_in in ("1", "true", "yes", "on"):
         barge_in_enabled = True
@@ -225,4 +233,6 @@ def load_settings(env_path: Path | None = None) -> Settings:
         hud_ws_port=hud_ws_port,
         transcript_retention_days=transcript_retention_days,
         barge_in_enabled=barge_in_enabled,
+        notes_export_dir=notes_export_dir,
+        notes_retention_days=notes_retention_days,
     )

@@ -35,6 +35,7 @@ from backend.router.fast_path import (  # noqa: E402
     format_confirmation_question,
 )
 from backend.system_tools.contracts import ConfirmationGate  # noqa: E402
+from backend.system_tools.notes import export_notes  # noqa: E402
 from backend.system_tools.timers import DueTimerPoller, take_due_announcement  # noqa: E402
 
 
@@ -166,16 +167,18 @@ def process_transcript(
             status = str(res.get("status", "ok"))
             spoken_msg = str(res.get("message", ""))
             err_msg = spoken_msg if status in ("error", "unsupported") else None
+            if fp_match.private and err_msg is not None:
+                err_msg = "Note command failed"
 
             interaction_id = repo.log_interaction(
-                raw_transcript=transcript,
+                raw_transcript="[note]" if fp_match.private else transcript,
                 route="local_fast_path",
                 tool_name=fp_match.tool_name,
                 status=status,
                 error_message=err_msg,
                 latency_ms=stt_ms + fp_match.latency_ms,
             )
-            if hasattr(brain, "record_exchange"):
+            if hasattr(brain, "record_exchange") and not fp_match.private:
                 brain.record_exchange(transcript, spoken_msg)
             _emit_state(
                 hud,
@@ -289,10 +292,12 @@ def process_transcript(
 
     try:
         _emit_state(hud, "thinking", transcript)
+        notes_text = fast_path.notes_to_summarize(transcript) if fast_path is not None else None
         brain_resp = brain.generate_reply(
             transcript,
             interaction_id=interaction_id,
             include_salutation=include_salutation,
+            **({"private_context": notes_text} if notes_text else {}),
         )
         spoken_text = brain_resp.text
         final_status = brain_resp.final_status
@@ -1384,6 +1389,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print monthly commands, INR spent, and Chirp 3: HD characters used, then exit",
     )
     parser.add_argument(
+        "--export-notes",
+        action="store_true",
+        help="Write notes and to-dos to a Markdown file in NOTES_EXPORT_DIR, then exit",
+    )
+    parser.add_argument(
         "--max-turns",
         type=int,
         default=0,
@@ -1453,6 +1463,14 @@ def main(argv: list[str] | None = None) -> int:
             settings.transcript_retention_days,
         )
 
+    deleted_notes = repo.delete_old_notes(settings.notes_retention_days)
+    if deleted_notes > 0:
+        logger.info(
+            "Deleted %d old note(s) and finished to-do(s) older than %d days",
+            deleted_notes,
+            settings.notes_retention_days,
+        )
+
     # Seed default 'jarvis' workspace on first run so workspace_open works out of the box
     if not repo.list_workspaces():
         repo.upsert_workspace(alias="jarvis", path=str(PROJECT_ROOT), open_in_background=True)
@@ -1477,8 +1495,17 @@ def main(argv: list[str] | None = None) -> int:
         print_cost_report(repo, settings)
         return 0
 
+    if args.export_notes:
+        result = export_notes(repo, settings.notes_export_dir)
+        print(result["data"].get("path") or result["message"])
+        return 0 if result["status"] == "ok" else 1
+
     confirmation_gate = ConfirmationGate()
-    fast_path = FastPathRouter(repository=repo, confirmation_gate=confirmation_gate)
+    fast_path = FastPathRouter(
+        repository=repo,
+        confirmation_gate=confirmation_gate,
+        notes_export_dir=settings.notes_export_dir,
+    )
     tool_executor = ToolExecutor(
         repository=repo,
         confirmation_gate=confirmation_gate,
