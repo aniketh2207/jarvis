@@ -10,15 +10,25 @@ from google.genai import types
 from backend.config import CHIRP_FREE_TIER_CHARS_PER_MONTH
 from backend.db.repository import JarvisRepository
 
-_YEAR_MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
-_MAX_DB_READ_LIMIT = 25
-from backend.system_tools.apps import ALLOWED_APPS, manage_app
+from backend.system_tools.apps import ALLOWED_APPS, manage_app, resolve_app_spec
 from backend.system_tools.brightness import control_brightness
 from backend.system_tools.contracts import ConfirmationGate, make_result
 from backend.system_tools.media_focus import control_media_focus
 from backend.system_tools.performance import get_performance_status
+from backend.system_tools.risk import ToolRunner
 from backend.system_tools.volume import control_volume
 from backend.system_tools.workspace import open_workspace
+
+_YEAR_MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+_MAX_DB_READ_LIMIT = 25
+
+
+def _normalized(value: Any) -> str:
+    return str(value).strip().lower()
+
+
+def _optional_int(value: Any) -> int | None:
+    return None if value is None else int(value)
 
 
 def build_gemini_tool_declarations(
@@ -201,6 +211,7 @@ class ToolExecutor:
     ) -> None:
         self.repository = repository
         self.confirmation_gate = confirmation_gate
+        self.runner = ToolRunner(repository=repository, confirmation_gate=confirmation_gate)
         self.daily_cap = daily_cap
         self.chirp_free_tier_limit = chirp_free_tier_limit
         self._gemini_tool = self.build_gemini_tool()
@@ -224,61 +235,65 @@ class ToolExecutor:
         params = dict(args or {})
 
         if name == "control_volume":
-            op = str(params.get("operation", "get"))
-            level = params.get("level")
-            return control_volume(op, level=int(level) if level is not None else None)
+            op = _normalized(params.get("operation", "get"))
+            return self.runner.run(
+                "volume", op, lambda: control_volume(op, level=_optional_int(params.get("level")))
+            )
 
         if name == "control_brightness":
-            op = str(params.get("operation", "get"))
-            level = params.get("level")
-            return control_brightness(op, level=int(level) if level is not None else None)
+            op = _normalized(params.get("operation", "get"))
+            return self.runner.run(
+                "brightness",
+                op,
+                lambda: control_brightness(op, level=_optional_int(params.get("level"))),
+            )
 
         if name == "control_media_focus":
-            act = str(params.get("action", ""))
-            # LLM can NEVER pass _python_confirmed=True
-            res = control_media_focus(act, _python_confirmed=False)
-            if res.get("status") == "needs_confirmation":
-                self.confirmation_gate.set_pending(
-                    tool_name="media_focus",
-                    action="lock_screen",
-                    kwargs={"action": "lock_screen"},
-                    prompt_message=res["message"],
-                )
-            return res
+            act = _normalized(params.get("action", ""))
+            return self.runner.run(
+                "media_focus",
+                act,
+                lambda: control_media_focus(act),
+                pending_kwargs={"action": act},
+                prompt="Locking the screen needs confirmation." if act == "lock_screen" else None,
+            )
 
         if name == "open_workspace":
             alias = str(params.get("alias", ""))
-            return open_workspace(alias, self.repository)
+            return self.runner.run(
+                "workspace", "open", lambda: open_workspace(alias, self.repository)
+            )
 
         if name == "manage_app":
-            op = str(params.get("operation", ""))
+            op = _normalized(params.get("operation", ""))
             app_name = str(params.get("app_name", ""))
-            # LLM can NEVER pass _python_confirmed=True
-            res = manage_app(op, app_name, _python_confirmed=False)
-            if res.get("status") == "needs_confirmation":
-                self.confirmation_gate.set_pending(
-                    tool_name="apps",
-                    action="app_close",
-                    kwargs={
-                        "operation": "close",
-                        "app_name": str(res.get("data", {}).get("app", app_name)),
-                    },
-                    prompt_message=res["message"],
+            spec = resolve_app_spec(app_name)
+            if spec is None:
+                return self.runner.refuse(
+                    f"'{app_name}' is not in the reviewed application allowlist.",
+                    {"requested_app": app_name, "allowed_apps": sorted(ALLOWED_APPS)},
                 )
-            return res
+            return self.runner.run(
+                "apps",
+                op,
+                lambda: manage_app(op, app_name),
+                target=spec.canonical,
+                pending_action=f"app_{op}",
+                pending_kwargs={"operation": op, "app_name": spec.canonical},
+                prompt=f"Closing {spec.display_name} needs confirmation.",
+            )
 
         if name == "get_performance_status":
-            metric = str(params.get("metric", "summary"))
-            return get_performance_status(metric)
+            metric = _normalized(params.get("metric", "summary"))
+            return self.runner.run("performance", metric, lambda: get_performance_status(metric))
 
         if name == "read_database":
-            return self._execute_read_database(params)
+            query_type = _normalized(params.get("query_type", ""))
+            return self.runner.run(
+                "database", query_type, lambda: self._execute_read_database(params)
+            )
 
-        return make_result(
-            "error",
-            name or "unknown_tool",
-            f"Unknown or unregistered tool '{name}'.",
-        )
+        return self.runner.refuse(f"Unknown or unregistered tool '{name}'.")
 
     def _execute_read_database(self, params: dict[str, Any]) -> dict[str, Any]:
         """Safely serve allowlisted read-only queries against Jarvis's SQLite database."""

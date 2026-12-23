@@ -162,7 +162,7 @@ def test_confirmation_gate_cannot_be_bypassed_and_executes_on_confirm(
     assert gate.get_active() is None
 
     # Destructive app close requires confirmation
-    close_req = router.route("close cursor")
+    close_req = router.route("close chrome")
     assert close_req is not None
     assert close_req.result["status"] == "needs_confirmation"
 
@@ -171,7 +171,7 @@ def test_confirmation_gate_cannot_be_bypassed_and_executes_on_confirm(
         "backend.router.fast_path.manage_app",
         lambda op, app, _python_confirmed=False: (
             called_confirmed.append(_python_confirmed)
-            or {"status": "ok", "action": "app_close", "message": "Closed Cursor, sir.", "data": {}}
+            or {"status": "ok", "action": "app_close", "message": "Closed Chrome, sir.", "data": {}}
         ),
     )
     confirm_res = router.route("yes")
@@ -527,10 +527,10 @@ def test_confirmation_gate_direct_reply_only_and_strict_words(
     )
 
     # 1. Exact short question + direct "yeah" executes
-    ask = router.route("close vs code")
+    ask = router.route("close chrome")
     assert ask is not None
     assert ask.result["status"] == "needs_confirmation"
-    assert ask.result["message"] == "Close VS Code? Yes or no."
+    assert ask.result["message"] == "Close Chrome? Yes or no."
     res_yes = router.route("yeah")
     assert res_yes is not None and res_yes.result["status"] == "ok"
     assert closed_calls == [True]
@@ -542,8 +542,8 @@ def test_confirmation_gate_direct_reply_only_and_strict_words(
         gate.set_pending(
             tool_name="apps",
             action="app_close",
-            kwargs={"operation": "close", "app_name": "vscode"},
-            prompt_message="Close VS Code? Yes or no.",
+            kwargs={"operation": "close", "app_name": "chrome"},
+            prompt_message="Close Chrome? Yes or no.",
         )
         m = router.route(word)
         assert m is not None and m.result["status"] == "ok", word
@@ -552,7 +552,7 @@ def test_confirmation_gate_direct_reply_only_and_strict_words(
 
     # 3. Unrelated fast-path command cancels pending; later "okay" does NOTHING
     closed_calls.clear()
-    router.route("close vs code")
+    router.route("close chrome")
     assert gate.get_active() is not None
     vol = router.route("mute")
     assert vol is not None and vol.tool_name == "volume"
@@ -562,7 +562,7 @@ def test_confirmation_gate_direct_reply_only_and_strict_words(
     assert closed_calls == []
 
     # 4. Longer unrelated sentence cancels pending; later "okay" does NOTHING
-    router.route("close vs code")
+    router.route("close chrome")
     assert gate.get_active() is not None
     unrelated = router.route("what is the weather outside today")
     assert unrelated is None
@@ -571,17 +571,17 @@ def test_confirmation_gate_direct_reply_only_and_strict_words(
     assert closed_calls == []
 
     # 5. Negated confirm phrase cancels immediately
-    router.route("close vs code")
+    router.route("close chrome")
     m_neg = router.route("Confirm do not close it")
     assert m_neg is not None and m_neg.result["action"] == "confirmation_cancelled"
     assert gate.get_active() is None
     assert closed_calls == []
 
     # 6. Two unclear 1-2 word replies: first asks once more, second cancels
-    router.route("close vs code")
+    router.route("close chrome")
     r1 = router.route("maybe")
     assert r1 is not None and r1.result["status"] == "needs_confirmation"
-    assert "Close VS Code? Yes or no." in r1.result["message"]
+    assert "Close Chrome? Yes or no." in r1.result["message"]
     assert gate.get_active() is not None
     r2 = router.route("uh huh")
     assert r2 is not None and r2.result["action"] == "confirmation_cancelled"
@@ -589,7 +589,7 @@ def test_confirmation_gate_direct_reply_only_and_strict_words(
     assert closed_calls == []
 
     # 7. Silence / empty string cancels immediately
-    router.route("close vs code")
+    router.route("close chrome")
     r_sil = router.route("")
     assert r_sil is not None and r_sil.result["action"] == "confirmation_cancelled"
     assert gate.get_active() is None
@@ -629,10 +629,10 @@ def test_model_created_confirmation_uses_short_question_and_silence_cancels(
             )
             if not getattr(self, "_called", False):
                 self._called = True
-                fc = SimpleNamespace(name="manage_app", args={"operation": "close", "app_name": "vscode"})
+                fc = SimpleNamespace(name="manage_app", args={"operation": "close", "app_name": "chrome"})
                 return SimpleNamespace(text=None, function_calls=[fc], candidates=[], usage_metadata=usage)
             return SimpleNamespace(
-                text="I would need your permission to close Visual Studio Code, sir.",
+                text="I would need your permission to close Google Chrome, sir.",
                 function_calls=[],
                 candidates=[],
                 usage_metadata=usage,
@@ -661,7 +661,7 @@ def test_model_created_confirmation_uses_short_question_and_silence_cancels(
             )
 
     process_transcript(
-        transcript="could you please shut down my code editor now",
+        transcript="could you please shut down my web browser now",
         stt_ms=50.0,
         wake_label="test",
         repo=repo,
@@ -669,7 +669,7 @@ def test_model_created_confirmation_uses_short_question_and_silence_cancels(
         tts=_FakeTTS(),  # type: ignore[arg-type]
         fast_path=router,
     )
-    assert spoken == ["Close VS Code? Yes or no."]
+    assert spoken == ["Close Chrome? Yes or no."]
     assert gate.get_active() is not None
 
     # Silence cancels it

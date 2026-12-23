@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  DrawerActionItem,
   DrawerRecentItem,
   DrawerTelemetry,
   HudDrawer,
@@ -40,6 +41,7 @@ interface ToastEvent {
 interface RecentEvent {
   type: "recent";
   items: DrawerRecentItem[];
+  actions?: DrawerActionItem[];
 }
 
 interface HudRegion {
@@ -84,6 +86,7 @@ export default function App() {
   const [toast, setToast] = useState<ToastEvent | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetryEvent | null>(null);
   const [recent, setRecent] = useState<DrawerRecentItem[]>([]);
+  const [actions, setActions] = useState<DrawerActionItem[]>([]);
   const [hudScale, setHudScale] = useState<number>(1.0);
 
   const hudScaleRef = useRef<number>(1.0);
@@ -130,7 +133,7 @@ export default function App() {
     if (regions.length > 0) {
       invoke("set_hud_regions", { regions }).catch(() => {});
     }
-  }, [expanded, recent, settingsOpen]);
+  }, [expanded, recent, actions, settingsOpen]);
 
   useEffect(() => {
     invoke<number>("get_hud_scale")
@@ -173,7 +176,7 @@ export default function App() {
       window.clearTimeout(id);
       window.removeEventListener("resize", syncInteractiveRegions);
     };
-  }, [expanded, settingsOpen, recent, toast, telemetry, hudScale, syncInteractiveRegions]);
+  }, [expanded, settingsOpen, recent, actions, toast, telemetry, hudScale, syncInteractiveRegions]);
 
   useEffect(() => {
     let closedByCleanup = false;
@@ -208,6 +211,7 @@ export default function App() {
             setTelemetry(payload);
           } else if (payload.type === "recent" && Array.isArray(payload.items)) {
             setRecent(payload.items);
+            setActions(payload.actions ?? []);
           } else if (payload.type === "toast") {
             setToast(payload);
             if (toastTimerRef.current !== null) {
@@ -271,6 +275,7 @@ export default function App() {
             drawerRef={drawerRef}
             telemetry={telemetry}
             recent={recent}
+            actions={actions}
             settingsOpen={settingsOpen}
             onToggleSettings={() => setSettingsOpen((v) => !v)}
             onResetPosition={() => invoke("reset_hud_position").catch(() => {})}

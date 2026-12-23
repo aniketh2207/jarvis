@@ -47,6 +47,10 @@ def test_daemon_websocket_sync_trigger_and_broadcast(tmp_path: Path, monkeypatch
     monkeypatch.setenv("DB_PATH", str(db_file))
     settings = load_settings(env_path=tmp_path / "nonexistent.env")
     repo = JarvisRepository(db_file)
+    for _ in range(6):
+        repo.log_tool_call(
+            tool="volume", action="set", risk="reversible", confirmed=False, status="ok"
+        )
     broadcaster = HudEventBroadcaster()
     app = create_daemon_app(broadcaster=broadcaster, repository=repo, settings=settings)
 
@@ -90,6 +94,7 @@ def test_daemon_websocket_sync_trigger_and_broadcast(tmp_path: Path, monkeypatch
             init_recent = ws.receive_json()
             assert init_recent["type"] == "recent"
             assert isinstance(init_recent["items"], list)
+            assert [a["id"] for a in init_recent["actions"]] == [6, 5, 4, 3, 2]
 
             ws.send_json({"type": "ping"})
             assert ws.receive_json() == {"type": "pong"}
@@ -131,6 +136,7 @@ def test_daemon_websocket_sync_trigger_and_broadcast(tmp_path: Path, monkeypatch
 
             recent_push = ws.receive_json()
             assert recent_push["type"] == "recent"
+            assert len(recent_push["actions"]) == 5
 
         with pytest.raises(Exception):
             with client.websocket_connect(

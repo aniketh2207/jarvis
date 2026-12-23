@@ -464,6 +464,11 @@ body,
   color: #fde68a;
 }
 
+.setting-heading {
+  margin-top: 3px;
+  font-size: 11px;
+}
+
 .setting-val {
   font-family: "Cascadia Mono", "Consolas", monospace;
   font-size: 11px;

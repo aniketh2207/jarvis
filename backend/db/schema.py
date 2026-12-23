@@ -39,6 +39,16 @@ CREATE TABLE IF NOT EXISTS cost_ledger (
     fx_rate_inr REAL NOT NULL DEFAULT 92.39
 );
 
+CREATE TABLE IF NOT EXISTS tool_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    tool TEXT NOT NULL,
+    action TEXT NOT NULL,
+    risk TEXT NOT NULL CHECK (risk IN ('read', 'reversible', 'destructive', 'unknown')),
+    confirmed INTEGER NOT NULL DEFAULT 0 CHECK (confirmed IN (0, 1)),
+    status TEXT NOT NULL CHECK (status IN ('ok', 'error', 'unsupported', 'needs_confirmation'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_interactions_timestamp
     ON interactions(timestamp);
 

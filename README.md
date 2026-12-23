@@ -94,15 +94,17 @@ The HUD window intentionally uses `focus: false` and `WS_EX_NOACTIVATE` so it ne
 - **Volume:** "set volume to 40", "volume up by 15", "mute", "unmute"
 - **Brightness:** "set brightness to 60", "increase brightness", "dim screen" (multi-monitor step preserves each monitor's own offset)
 - **Media:** "play", "pause", "play pause", "next track", "previous track", "stop music"
-- **Apps & Workspaces:** "open notepad", "open jarvis workspace", "close VS Code" (destructive actions require direct yes/no confirmation within 8 seconds)
+- **Apps & Workspaces:** "open notepad", "open jarvis workspace", "close Chrome" (destructive actions require direct yes/no confirmation within 8 seconds)
 - **Status:** "system status", "cpu usage", "check battery and ram usage"
 - **Compound / open-ended:** routed to Vertex AI with the last 4 text exchanges (2-minute idle expiry, RAM only)
 
 ## Safety & Privacy Guardrails
 
-- Destructive actions (closing IDEs/browsers, locking the screen) use a Python-only confirmation gate that the LLM cannot bypass. Confirmations apply strictly to the reply immediately following the question.
+- Every tool action has a risk level (`read`, `reversible`, `destructive`) in `backend/system_tools/risk.py`; actions without one are refused.
+- Destructive actions (locking the screen, closing a browser, Terminal or Notepad) use a Python-only confirmation gate that the LLM cannot bypass. Confirmations apply strictly to the reply immediately following the question.
 - No raw microphone audio or TTS audio is ever written to disk.
 - No LLM-generated strings are ever passed to shell commands or PowerShell.
+- Tool calls are logged to the `tool_audit` table (tool, action, risk, confirmed, status) with no transcript text.
 - Old transcript text is redacted after `TRANSCRIPT_RETENTION_DAYS` without deleting rows needed for cost accounting.
 - The local daemon refuses non-loopback bind addresses and clamps `/recent` limits to `1-50`.
 

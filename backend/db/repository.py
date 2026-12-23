@@ -193,6 +193,44 @@ class JarvisRepository:
         finally:
             conn.close()
 
+    # ------------------------------------------------------------------
+    # Tool audit log (never holds transcript text)
+    # ------------------------------------------------------------------
+    def log_tool_call(
+        self,
+        *,
+        tool: str,
+        action: str,
+        risk: str,
+        confirmed: bool,
+        status: str,
+    ) -> None:
+        """Record one tool call."""
+        conn = get_connection(self.db_path)
+        try:
+            conn.execute(
+                """
+                INSERT INTO tool_audit (timestamp, tool, action, risk, confirmed, status)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (_utc_now_iso(), tool, action, risk, int(confirmed), status),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def list_recent_tool_calls(self, limit: int = 5) -> list[dict[str, Any]]:
+        """Return the most recent tool calls ordered newest-first."""
+        conn = get_connection(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT * FROM tool_audit ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [{**dict(row), "confirmed": bool(row["confirmed"])} for row in rows]
+        finally:
+            conn.close()
+
     def list_recent_errors(self, limit: int = 10) -> list[dict[str, Any]]:
         """Return the most recent failed or unsupported interactions ordered newest-first."""
         conn = get_connection(self.db_path)

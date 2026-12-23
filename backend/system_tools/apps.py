@@ -13,6 +13,7 @@ from typing import Any
 import psutil
 
 from backend.system_tools.contracts import make_result
+from backend.system_tools.risk import get_risk
 from backend.system_tools.workspace import launch_win32_no_focus
 
 WM_CLOSE = 0x0010
@@ -26,7 +27,6 @@ class AppSpec:
     process_names: tuple[str, ...]
     candidate_paths: tuple[str, ...]
     which_names: tuple[str, ...]
-    destructive_close: bool = False
 
 
 def _expand_candidates(*raw_paths: str) -> tuple[str, ...]:
@@ -40,7 +40,6 @@ ALLOWED_APPS: dict[str, AppSpec] = {
         process_names=("notepad.exe",),
         candidate_paths=(r"C:\Windows\System32\notepad.exe",),
         which_names=("notepad.exe",),
-        destructive_close=False,
     ),
     "calculator": AppSpec(
         canonical="calculator",
@@ -48,7 +47,6 @@ ALLOWED_APPS: dict[str, AppSpec] = {
         process_names=("CalculatorApp.exe", "calc.exe"),
         candidate_paths=(r"C:\Windows\System32\calc.exe",),
         which_names=("calc.exe",),
-        destructive_close=False,
     ),
     "explorer": AppSpec(
         canonical="explorer",
@@ -56,7 +54,6 @@ ALLOWED_APPS: dict[str, AppSpec] = {
         process_names=("explorer.exe",),
         candidate_paths=(r"C:\Windows\explorer.exe",),
         which_names=("explorer.exe",),
-        destructive_close=False,
     ),
     "terminal": AppSpec(
         canonical="terminal",
@@ -66,7 +63,6 @@ ALLOWED_APPS: dict[str, AppSpec] = {
             r"%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe",
         ),
         which_names=("wt.exe",),
-        destructive_close=False,
     ),
     "task_manager": AppSpec(
         canonical="task_manager",
@@ -74,7 +70,6 @@ ALLOWED_APPS: dict[str, AppSpec] = {
         process_names=("Taskmgr.exe",),
         candidate_paths=(r"C:\Windows\System32\Taskmgr.exe",),
         which_names=("Taskmgr.exe",),
-        destructive_close=False,
     ),
     "vscode": AppSpec(
         canonical="vscode",
@@ -85,7 +80,6 @@ ALLOWED_APPS: dict[str, AppSpec] = {
             r"C:\Program Files\Microsoft VS Code\Code.exe",
         ),
         which_names=("code.exe",),
-        destructive_close=True,
     ),
     "cursor": AppSpec(
         canonical="cursor",
@@ -97,7 +91,6 @@ ALLOWED_APPS: dict[str, AppSpec] = {
             r"C:\Program Files\cursor\Cursor.exe",
         ),
         which_names=("cursor.exe",),
-        destructive_close=True,
     ),
     "chrome": AppSpec(
         canonical="chrome",
@@ -108,7 +101,6 @@ ALLOWED_APPS: dict[str, AppSpec] = {
             r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
         ),
         which_names=("chrome.exe",),
-        destructive_close=True,
     ),
     "edge": AppSpec(
         canonical="edge",
@@ -119,7 +111,6 @@ ALLOWED_APPS: dict[str, AppSpec] = {
             r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
         ),
         which_names=("msedge.exe",),
-        destructive_close=True,
     ),
 }
 
@@ -329,8 +320,8 @@ def manage_app(
                 {"app": spec.canonical},
             )
 
-    # Close path: enforce hardcoded confirmation gate for IDEs / browsers
-    if spec.destructive_close and not _python_confirmed:
+    # Second check behind the ToolRunner checkpoint, using the same risk registry
+    if get_risk("apps", "close", spec.canonical) == "destructive" and not _python_confirmed:
         return make_result(
             "needs_confirmation",
             "app_close",

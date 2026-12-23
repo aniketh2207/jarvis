@@ -30,6 +30,16 @@ export interface DrawerRecentItem {
   latency_ms: number;
 }
 
+export interface DrawerActionItem {
+  id: number;
+  timestamp: string;
+  tool: string;
+  action: string;
+  risk: "read" | "reversible" | "destructive" | "unknown";
+  confirmed: boolean;
+  status: string;
+}
+
 interface AlertItem {
   key: string;
   severity: "warning" | "error";
@@ -107,6 +117,15 @@ function routeLabel(route: string): string {
   return route === "local_fast_path" ? "local" : "cloud";
 }
 
+function actionLabel(item: DrawerActionItem): string {
+  if (item.tool === "unknown") return "Refused action";
+  return `${item.tool} ${item.action}`.replace(/_/g, " ");
+}
+
+function formatTime(timestamp: string): string {
+  return new Date(timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
 function formatPct(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "--";
   return `${Math.round(value)}%`;
@@ -116,6 +135,7 @@ export function HudDrawer({
   drawerRef,
   telemetry,
   recent,
+  actions,
   settingsOpen,
   onToggleSettings,
   onResetPosition,
@@ -123,6 +143,7 @@ export function HudDrawer({
   drawerRef: RefObject<HTMLDivElement>;
   telemetry: DrawerTelemetry | null;
   recent: DrawerRecentItem[];
+  actions: DrawerActionItem[];
   settingsOpen: boolean;
   onToggleSettings: () => void;
   onResetPosition: () => void;
@@ -247,6 +268,23 @@ export function HudDrawer({
               {telemetry ? telemetry.chirp_remaining.toLocaleString() : "--"}
             </span>
           </div>
+          <div className="setting-lbl setting-heading">Recent actions</div>
+          {actions.length === 0 && <div className="r-line">None yet</div>}
+          {actions.map((item) => {
+            const st = statusMeta(item.status);
+            return (
+              <div key={item.id} className="r-line" title={st.text}>
+                <span className={`r-icon tone-${st.tone}`} role="img" aria-label={st.text}>
+                  {st.icon}
+                </span>
+                <span className="r-txt">{actionLabel(item)}</span>
+                <span className="r-rt">
+                  {item.risk}
+                  {item.confirmed ? ", confirmed" : ""} {formatTime(item.timestamp)}
+                </span>
+              </div>
+            );
+          })}
           <button
             type="button"
             className="drawer-reset-btn"

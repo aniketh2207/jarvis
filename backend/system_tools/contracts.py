@@ -39,6 +39,7 @@ class PendingConfirmation:
     action: str
     kwargs: dict[str, Any]
     prompt_message: str
+    risk_action: str | None = None  # Registry name when it differs from `action`
     created_at: float = field(default_factory=time.monotonic)
 
 
@@ -56,12 +57,14 @@ class ConfirmationGate:
         action: str,
         kwargs: dict[str, Any],
         prompt_message: str,
+        risk_action: str | None = None,
     ) -> PendingConfirmation:
         pending = PendingConfirmation(
             tool_name=tool_name,
             action=action,
             kwargs=dict(kwargs),
             prompt_message=prompt_message,
+            risk_action=risk_action,
         )
         self._pending = pending
         return pending

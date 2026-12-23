@@ -48,7 +48,7 @@ Every local system tool MUST return this exact JSON envelope—no bare strings, 
 - **Confirmation Boundary:**
   - Fast-Path commands (volume, brightness, media) execute immediately with zero clarification.
   - Ambiguous AI-routed commands may trigger a clarification question from Vertex AI.
-  - Destructive actions (closing IDEs/browsers, locking the PC, force-closing apps) MUST enforce a hardcoded Python `requires_confirmation: true` gate that the LLM cannot override.
+  - Destructive actions (closing browsers, Terminal or Notepad, locking the PC, force-closing apps) MUST enforce a hardcoded Python `requires_confirmation: true` gate that the LLM cannot override. Closing VS Code or Cursor does not ask, because they auto-save. Risk levels live only in `backend/system_tools/risk.py`.
 
 ## 6. Local Storage, Privacy & Cost Table (`cost_ledger`)
 - **Database Engine & Path:** Embedded SQLite stored at `./data/jarvis.db` (configurable via `DB_PATH` in `.env`). Add `data/*.db`, `data/*.db-wal`, and `data/*.db-shm` to `.gitignore` so personal paths, transcripts, and usage logs never commit to Git.
