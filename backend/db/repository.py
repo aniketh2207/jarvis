@@ -344,9 +344,9 @@ class JarvisRepository:
             (kind, int(include_done), limit),
         )
 
-    def complete_todo(self, note_id: int, *, done_at: str | None = None) -> None:
+    def complete_note(self, note_id: int, *, done_at: str | None = None) -> None:
         self._write(
-            "UPDATE notes SET done_at = ? WHERE id = ? AND kind = 'todo'",
+            "UPDATE notes SET done_at = ? WHERE id = ?",
             (done_at or _utc_now_iso(), note_id),
         )
 

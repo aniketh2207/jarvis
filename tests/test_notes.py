@@ -197,6 +197,39 @@ def test_a_command_instead_of_the_note_is_run(jarvis: _Jarvis) -> None:
     assert not jarvis.router.awaiting_answer
 
 
+@pytest.mark.parametrize(
+    "heard",
+    [
+        "Mark library visitation done",
+        "mark the library as done",
+        "Library has been visited, mark the desk completed.",
+        "Mark, library visitation is completed. Mark.",
+        "Library visitation is completed, mark that.",
+        "I went to the library, mark that as done",
+        "mark my note about the library as done",
+    ],
+)
+def test_a_note_can_be_marked_done(jarvis: _Jarvis, heard: str) -> None:
+    jarvis.repo.add_note("note", "the printer is upstairs")
+    jarvis.repo.add_note("note", "Go to the library at 5 p.m")
+    assert jarvis.say(heard) == "Marked as done, sir: Go to the library at 5 p.m."
+    assert "library" not in jarvis.say("what are my notes")
+    assert "library" not in str(jarvis.router.notes_to_summarize("summarize my notes"))
+    assert jarvis.sent == []
+
+
+def test_todos_come_before_notes_and_several_notes_ask(jarvis: _Jarvis) -> None:
+    jarvis.repo.add_note("note", "library closes at 4")
+    jarvis.repo.add_note("note", "library card is in the drawer")
+    jarvis.repo.add_note("todo", "call the library")
+    assert jarvis.say("mark library done") == "Marked as done, sir: call the library."
+    assert jarvis.say("mark library done") == (
+        "2 notes match that, sir. 1: library card is in the drawer. 2: library closes at 4. Which one?"
+    )
+    assert jarvis.say("number two") == "Marked as done, sir: library closes at 4."
+    assert len(jarvis.repo.list_notes("note")) == 1
+
+
 def test_unrelated_words_complete_nothing(jarvis: _Jarvis) -> None:
     jarvis.repo.add_note("todo", "buy milk")
     assert "couldn't find" in jarvis.say("mark water the plants done")
@@ -307,7 +340,7 @@ def test_retention_keeps_open_todos(jarvis: _Jarvis) -> None:
     jarvis.repo.add_note("note", "old note", created_at=old)
     jarvis.repo.add_note("todo", "old open", created_at=old)
     jarvis.repo.add_note("todo", "old done", created_at=old)
-    jarvis.repo.complete_todo(3, done_at=old)
+    jarvis.repo.complete_note(3, done_at=old)
     jarvis.repo.add_note("note", "new note", created_at="2026-12-22T00:00:00.000Z")
 
     now = datetime(2026, 12, 23, tzinfo=timezone.utc)

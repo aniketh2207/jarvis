@@ -19,6 +19,11 @@ SUMMARY_LIMIT = 50
 _ARTICLES = frozenset({"a", "an", "the", "my"})
 _SAME_WORD = {"by": "buy", "bye": "buy", "bi": "buy", "buying": "buy", "bought": "buy"}
 _TODO_MATCH = 0.75
+# Words that say an errand was done rather than which one: "library visit", "I went to the library"
+_FILLER = frozenset(
+    "note notes about at to for of i ive have has been was is did go going goes went gone "
+    "visit visits visited visiting visitation trip task thing".split()
+)
 
 _Item = TypeVar("_Item")
 
@@ -119,12 +124,22 @@ def find_open_todos(repository: JarvisRepository, spoken: str) -> list[dict[str,
     return find_matching([(t, t["text"]) for t in todos], spoken)
 
 
+def _find_open(
+    repository: JarvisRepository, spoken: str
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return the matches and the list they are from: to-dos, or notes if no to-do matches."""
+    if todos := find_open_todos(repository, spoken):
+        return todos, repository.list_notes("todo")
+    notes = repository.list_notes("note", newest_first=True)
+    return find_matching([(n, n["text"]) for n in notes], spoken), notes
+
+
 def find_matching(items: list[tuple[_Item, str]], spoken: str) -> list[_Item]:
     """Return the items whose text is, contains, or sounds close to the spoken words."""
     wanted = _words(spoken)
     if exact := [item for item, text in items if _words(text) == wanted]:
         return exact[:1]
-    words = wanted.split()
+    words = [w for w in wanted.split() if w not in _FILLER] or wanted.split()
     if not words:
         return []
     if matches := [item for item, text in items if set(words) <= set(_words(text).split())]:
@@ -145,16 +160,20 @@ def _complete(
     repository: JarvisRepository, command: NoteCommand, *, show_text: bool
 ) -> dict[str, Any]:
     if command.ids:
-        matches = [t for t in repository.list_notes("todo") if t["id"] in command.ids]
+        items = repository.list_notes("todo") + repository.list_notes("note")
+        matches = [item for item in items if item["id"] in command.ids]
     else:
-        matches = find_open_todos(repository, command.text)
+        matches, items = _find_open(repository, command.text)
     if not matches:
-        return make_result("error", "todo_complete", "I couldn't find that on your list, sir.")
+        return make_result(
+            "error", "todo_complete", "I couldn't find that in your to-dos or notes, sir."
+        )
     if len(matches) > 1 and not command.ids:
-        message = f"{len(matches)} to-dos match that, sir."
+        kind = "to-dos" if matches[0]["kind"] == "todo" else "notes"
+        message = f"{len(matches)} {kind} match that, sir."
         if not show_text:
             return make_result("error", "todo_complete", message)
-        position = {t["id"]: i for i, t in enumerate(repository.list_notes("todo"), 1)}
+        position = {t["id"]: i for i, t in enumerate(items, 1)}
         choices = tuple(Choice(t["id"], t["text"], position[t["id"]]) for t in matches)
         spoken = " ".join(f"{c.number}: {c.text}." for c in choices[:MAX_SPOKEN_TODOS])
         return ask(
@@ -162,8 +181,8 @@ def _complete(
             f"{message} {spoken} Which one?",
             Question("which_todo", command, choices),
         )
-    for todo in matches:
-        repository.complete_todo(todo["id"])
+    for item in matches:
+        repository.complete_note(item["id"])
     what = f": {', '.join(t['text'] for t in matches)}" if show_text else ""
     return make_result("ok", "todo_complete", f"Marked as done, sir{what}.")
 
@@ -181,8 +200,10 @@ def export_notes(
     todos = repository.list_notes("todo", include_done=True)
     lines += [f"- [{'x' if t['done_at'] else ' '}] {t['text']}" for t in todos] or ["None"]
     lines += ["", "## Notes", ""]
-    notes = repository.list_notes("note")
-    lines += [f"- {n['created_at'][:10]}: {n['text']}" for n in notes] or ["None"]
+    notes = repository.list_notes("note", include_done=True)
+    lines += [
+        f"- {n['created_at'][:10]}: {n['text']}{' (done)' if n['done_at'] else ''}" for n in notes
+    ] or ["None"]
     path = export_dir / f"jarvis-notes-{stamp:%Y-%m-%d-%H%M%S}.md"
     try:
         export_dir.mkdir(parents=True, exist_ok=True)

@@ -168,7 +168,7 @@ def build_gemini_tool_declarations(
         types.FunctionDeclaration(
             name="write_note",
             description=(
-                "Save a note or to-do, or mark a to-do as done, when the user clearly asks for it. "
+                "Save a note or to-do, or mark a to-do or note as done, when the user clearly asks for it. "
                 "You cannot read notes or to-dos."
             ),
             parameters_json_schema={

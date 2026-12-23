@@ -17,6 +17,7 @@ _TO = r"(?:to|two|too|2)"
 _LIST = rf"(?:{_TO}[\s-]?do(?:o?'?s)?(?:\s+list)?|task\s+list)"
 _ANY_LIST = rf"(?:\s+(?:on|in|from|off)\s+(?:my\s+|the\s+)?(?:{_LIST}|list))"
 _MY = r"(?:my\s+|the\s+)?"
+_DONE = r"(?:done|complete|completed|finished)"
 
 # (pattern, action); a "text" group becomes the note's text.
 _PATTERNS: tuple[tuple[str, str], ...] = (
@@ -29,8 +30,19 @@ _PATTERNS: tuple[tuple[str, str], ...] = (
     ),
     (r"note\s+(?:that|down)\b[\s,:]*(?P<text>.*)", "add_note"),
     (
-        r"(?:mark|marked|mask)\s+(?P<text>.+?)\s+(?:as\s+|is\s+)?(?:done|complete|completed|finished)"
-        rf"{_ANY_LIST}?",
+        rf"(?:mark|marked|mask)[\s,]+(?P<text>.+?)\s+(?:as\s+|is\s+)?{_DONE}"
+        rf"{_ANY_LIST}?(?:[\s,.]+mark(?:\s+(?:it|that))?)?",
+        "complete_todo",
+    ),
+    # "The library has been visited, mark that as completed", also heard as "mark the desk completed"
+    (
+        rf"(?P<text>.+?)(?:\s+(?:is|are|has\s+been|have\s+been)\s+(?:{_DONE}|visited))?"
+        rf"[\s,.;]+(?:and\s+|so\s+)?mark\s+(?:it|this|that|them|the\s+\w+)\s+(?:as\s+)?{_DONE}",
+        "complete_todo",
+    ),
+    (
+        rf"(?P<text>.+?)\s+(?:is|are|has\s+been|have\s+been)\s+(?:{_DONE}|visited)"
+        r"[\s,.;]+(?:and\s+|so\s+)?mark\s+(?:it|this|that|them)",
         "complete_todo",
     ),
     (rf"(?:check|tick|cross)\s+off\s+(?P<text>.+?)(?:\s+(?:from|on)\s+{_MY}(?:{_LIST}|list))?", "complete_todo"),
