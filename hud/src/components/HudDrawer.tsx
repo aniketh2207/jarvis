@@ -1,4 +1,5 @@
 import type { RefObject } from "react";
+import { TimerItem, timerText } from "./TimerPill";
 
 export interface DrawerTelemetry {
   cpu_percent: number;
@@ -136,6 +137,8 @@ export function HudDrawer({
   telemetry,
   recent,
   actions,
+  timers,
+  now,
   settingsOpen,
   onToggleSettings,
   onResetPosition,
@@ -144,6 +147,8 @@ export function HudDrawer({
   telemetry: DrawerTelemetry | null;
   recent: DrawerRecentItem[];
   actions: DrawerActionItem[];
+  timers: TimerItem[];
+  now: number;
   settingsOpen: boolean;
   onToggleSettings: () => void;
   onResetPosition: () => void;
@@ -213,6 +218,18 @@ export function HudDrawer({
         </>
       ) : (
         <div className="drawer-empty">Say &apos;Hey Jarvis&apos; or click the sphere</div>
+      )}
+
+      {/* Timers (only shown when there are some) */}
+      {timers.length > 0 && (
+        <div className="drawer-recent">
+          {timers.map((timer) => (
+            <div key={timer.id} className="r-line">
+              <span className="r-txt">{timer.name}</span>
+              <span className="r-rt">{timerText(timer, now)}</span>
+            </div>
+          ))}
+        </div>
       )}
 
       {/* 4. Alerts (only shown when true) */}

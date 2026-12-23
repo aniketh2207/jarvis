@@ -6,6 +6,7 @@ import {
   DrawerTelemetry,
   HudDrawer,
 } from "./components/HudDrawer";
+import { TimerItem, TimerPill, useNow } from "./components/TimerPill";
 import { OrbState, UltronJarvisSphere } from "./components/UltronJarvisSphere";
 
 interface StateEvent {
@@ -42,6 +43,7 @@ interface RecentEvent {
   type: "recent";
   items: DrawerRecentItem[];
   actions?: DrawerActionItem[];
+  timers?: TimerItem[];
 }
 
 interface HudRegion {
@@ -87,6 +89,8 @@ export default function App() {
   const [telemetry, setTelemetry] = useState<TelemetryEvent | null>(null);
   const [recent, setRecent] = useState<DrawerRecentItem[]>([]);
   const [actions, setActions] = useState<DrawerActionItem[]>([]);
+  const [timers, setTimers] = useState<TimerItem[]>([]);
+  const now = useNow(timers.length > 0);
   const [hudScale, setHudScale] = useState<number>(1.0);
 
   const hudScaleRef = useRef<number>(1.0);
@@ -97,6 +101,7 @@ export default function App() {
   const sphereZoneRef = useRef<HTMLDivElement | null>(null);
   const metaBarRef = useRef<HTMLDivElement | null>(null);
   const drawerRef = useRef<HTMLDivElement | null>(null);
+  const timerPillRef = useRef<HTMLButtonElement | null>(null);
 
   const syncInteractiveRegions = useCallback(() => {
     const regions: HudRegion[] = [];
@@ -120,6 +125,16 @@ export default function App() {
         circle: false,
       });
     }
+    if (timerPillRef.current) {
+      const r = timerPillRef.current.getBoundingClientRect();
+      regions.push({
+        x: r.left,
+        y: r.top,
+        width: r.width,
+        height: r.height,
+        circle: false,
+      });
+    }
     if (expanded && drawerRef.current) {
       const r = drawerRef.current.getBoundingClientRect();
       regions.push({
@@ -133,7 +148,7 @@ export default function App() {
     if (regions.length > 0) {
       invoke("set_hud_regions", { regions }).catch(() => {});
     }
-  }, [expanded, recent, actions, settingsOpen]);
+  }, [expanded, recent, actions, timers, settingsOpen]);
 
   useEffect(() => {
     invoke<number>("get_hud_scale")
@@ -176,7 +191,7 @@ export default function App() {
       window.clearTimeout(id);
       window.removeEventListener("resize", syncInteractiveRegions);
     };
-  }, [expanded, settingsOpen, recent, actions, toast, telemetry, hudScale, syncInteractiveRegions]);
+  }, [expanded, settingsOpen, recent, actions, timers, toast, telemetry, hudScale, syncInteractiveRegions]);
 
   useEffect(() => {
     let closedByCleanup = false;
@@ -212,6 +227,7 @@ export default function App() {
           } else if (payload.type === "recent" && Array.isArray(payload.items)) {
             setRecent(payload.items);
             setActions(payload.actions ?? []);
+            setTimers(payload.timers ?? []);
           } else if (payload.type === "toast") {
             setToast(payload);
             if (toastTimerRef.current !== null) {
@@ -257,6 +273,13 @@ export default function App() {
     }
   };
 
+  const handleDismissTimers = () => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "dismiss_timers" }));
+    }
+  };
+
   const handleStartDrag = () => {
     invoke("start_hud_drag").catch(() => {});
   };
@@ -276,6 +299,8 @@ export default function App() {
             telemetry={telemetry}
             recent={recent}
             actions={actions}
+            timers={timers}
+            now={now}
             settingsOpen={settingsOpen}
             onToggleSettings={() => setSettingsOpen((v) => !v)}
             onResetPosition={() => invoke("reset_hud_position").catch(() => {})}
@@ -362,6 +387,13 @@ export default function App() {
             {expanded ? "HIDE" : "DIAG"}
           </button>
         </div>
+
+        <TimerPill
+          pillRef={timerPillRef}
+          timers={timers}
+          now={now}
+          onDismiss={handleDismissTimers}
+        />
       </div>
     </div>
   );

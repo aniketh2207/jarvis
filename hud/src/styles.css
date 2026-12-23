@@ -45,11 +45,83 @@ body,
 }
 
 .holo-right {
+  position: relative;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
+}
+
+/* Absolute, so showing a timer never moves the sphere */
+.timer-pill {
+  position: absolute;
+  top: 100%;
+  margin-top: 6px;
+  max-width: min(230px, calc(100% + 28px)); /* Stay inside the window at small sizes */
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 4px 11px 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  color: #fff4cc;
+  background: rgba(12, 9, 4, 0.82);
+  border: 1px solid var(--gold-border);
+}
+
+.timer-time {
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--gold-core);
+}
+
+.timer-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  font-size: 11px;
+}
+
+.timer-more {
+  font-size: 11px;
+  color: #fbbf24;
+}
+
+.timer-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 2px;
+  background: var(--gold-core);
+  transform-origin: left;
+  transition: transform 500ms linear;
+}
+
+.timer-pill.finished {
+  cursor: pointer;
+  border-color: var(--gold-deep);
+  animation: timerPulse 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes timerPulse {
+  to {
+    background: rgba(255, 136, 0, 0.34);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .timer-pill.finished {
+    animation: none;
+  }
+
+  .timer-progress {
+    transition: none;
+  }
 }
 
 .sphere-zone {

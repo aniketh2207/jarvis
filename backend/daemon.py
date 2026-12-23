@@ -20,6 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from backend.config import Settings
 from backend.db.repository import JarvisRepository
+from backend.system_tools.timers import timer_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -167,7 +168,7 @@ class HudEventBroadcaster:
         self._voice_loop_alive: bool = False
         self._voice_loop_error: str | None = None
         self._recent_provider: Callable[[int], list[dict[str, Any]]] | None = None
-        self._actions_provider: Callable[[], list[dict[str, Any]]] | None = None
+        self._extras_provider: Callable[[], dict[str, Any]] | None = None
         self._last_audio_emit: float = 0.0
         self.manual_trigger_event = threading.Event()
         self.stop_event = threading.Event()
@@ -193,8 +194,9 @@ class HudEventBroadcaster:
     def set_recent_provider(self, provider: Callable[[int], list[dict[str, Any]]]) -> None:
         self._recent_provider = provider
 
-    def set_actions_provider(self, provider: Callable[[], list[dict[str, Any]]]) -> None:
-        self._actions_provider = provider
+    def set_extras_provider(self, provider: Callable[[], dict[str, Any]]) -> None:
+        """Set the source of the tool actions and timers sent with recent interactions."""
+        self._extras_provider = provider
 
     @property
     def current_state(self) -> HudState:
@@ -315,14 +317,14 @@ class HudEventBroadcaster:
         return payload
 
     def emit_recent(self, limit: int = 3) -> None:
-        """Push the latest interactions and tool actions to connected HUD clients over WebSocket."""
+        """Push the latest interactions, tool actions and timers to connected HUD clients over WebSocket."""
         provider = self._recent_provider
         if provider is None or self.client_count() == 0:
             return
         try:
             items = provider(limit)
-            actions = self._actions_provider() if self._actions_provider is not None else []
-            self._dispatch({"type": "recent", "items": items, "actions": actions})
+            extras = self._extras_provider() if self._extras_provider is not None else {}
+            self._dispatch({"type": "recent", "items": items, **extras})
         except Exception as exc:
             logger.debug("Recent interactions broadcast skipped: %s", exc)
 
@@ -378,15 +380,20 @@ def create_daemon_app(
         lambda limit=3: repository.list_recent_interactions(limit=limit)
     )
 
-    broadcaster.set_actions_provider(
-        lambda: repository.list_recent_tool_calls(limit=RECENT_ACTIONS_LIMIT)
-    )
+
+    def recent_extras() -> dict[str, Any]:
+        return {
+            "actions": repository.list_recent_tool_calls(limit=RECENT_ACTIONS_LIMIT),
+            "timers": timer_snapshot(repository),
+        }
+
+    broadcaster.set_extras_provider(recent_extras)
 
     def recent_message() -> str:
         return json.dumps({
             "type": "recent",
             "items": repository.list_recent_interactions(limit=3),
-            "actions": repository.list_recent_tool_calls(limit=RECENT_ACTIONS_LIMIT),
+            **recent_extras(),
         })
 
     @app.get("/health")
@@ -461,6 +468,9 @@ def create_daemon_app(
                         json.dumps(collect_live_telemetry(repository, settings))
                     )
                 elif msg_type == "request_recent":
+                    await websocket.send_text(recent_message())
+                elif msg_type == "dismiss_timers":
+                    repository.delete_answered_timers(include_missed=True)
                     await websocket.send_text(recent_message())
                 elif msg_type == "ping":
                     await websocket.send_text(json.dumps({"type": "pong"}))

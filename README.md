@@ -95,6 +95,7 @@ The HUD window intentionally uses `focus: false` and `WS_EX_NOACTIVATE` so it ne
 - **Brightness:** "set brightness to 60", "increase brightness", "dim screen" (multi-monitor step preserves each monitor's own offset)
 - **Media:** "play", "pause", "play pause", "next track", "previous track", "stop music"
 - **Apps & Workspaces:** "open notepad", "open jarvis workspace", "close Chrome" (destructive actions require direct yes/no confirmation within 8 seconds)
+- **Timers & reminders:** "set a timer for 10 minutes", "remind me to drink water in 30 minutes", "how long is left", "add 5 minutes to the timer", "change the timer to 20 minutes", "rename the timer to pasta", "snooze", "cancel the timer"
 - **Status:** "system status", "cpu usage", "check battery and ram usage"
 - **Compound / open-ended:** routed to Vertex AI with the last 4 text exchanges (2-minute idle expiry, RAM only)
 
@@ -104,6 +105,7 @@ The HUD window intentionally uses `focus: false` and `WS_EX_NOACTIVATE` so it ne
 - Destructive actions (locking the screen, closing a browser, Terminal or Notepad) use a Python-only confirmation gate that the LLM cannot bypass. Confirmations apply strictly to the reply immediately following the question.
 - No raw microphone audio or TTS audio is ever written to disk.
 - No LLM-generated strings are ever passed to shell commands or PowerShell.
+- Timers and reminders are stored only in the local database and deleted once answered or cancelled. A finished one is spoken when Jarvis is idle, repeated once after 60 seconds, then shown on the HUD until dismissed. Reminder words are sent to Google Cloud to be spoken.
 - Tool calls are logged to the `tool_audit` table (tool, action, risk, confirmed, status) with no transcript text.
 - Old transcript text is redacted after `TRANSCRIPT_RETENTION_DAYS` without deleting rows needed for cost accounting.
 - The local daemon refuses non-loopback bind addresses and clamps `/recent` limits to `1-50`.

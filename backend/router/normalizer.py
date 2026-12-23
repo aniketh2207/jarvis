@@ -105,7 +105,8 @@ def normalize_transcript(text: str) -> str:
     cleaned = text.lower().strip()
     cleaned = cleaned.replace("-", " ")
     cleaned = cleaned.replace("%", " percent ")
-    cleaned = re.sub(r"[^\w\s;]", "", cleaned)
+    cleaned = re.sub(r"[^\w\s;.]", "", cleaned)
+    cleaned = re.sub(r"(?<!\d)\.|\.(?!\d)", "", cleaned)  # Keep the dot in "1.5 hours"
     cleaned = " ".join(cleaned.split())
 
     changed = True

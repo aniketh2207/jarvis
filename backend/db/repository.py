@@ -231,6 +231,86 @@ class JarvisRepository:
         finally:
             conn.close()
 
+    # ------------------------------------------------------------------
+    # Timers and reminders (rows are deleted once finished or cancelled)
+    # ------------------------------------------------------------------
+    def _write(self, sql: str, params: tuple[Any, ...]) -> int:
+        """Run one write statement and return the number of rows changed."""
+        conn = get_connection(self.db_path)
+        try:
+            cursor = conn.execute(sql, params)
+            conn.commit()
+            return int(cursor.rowcount)
+        finally:
+            conn.close()
+
+    def _read(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        conn = get_connection(self.db_path)
+        try:
+            return [dict(row) for row in conn.execute(sql, params).fetchall()]
+        finally:
+            conn.close()
+
+    def add_timer(
+        self, *, label: str | None, is_reminder: bool, duration_s: int, due_at: float
+    ) -> None:
+        self._write(
+            """
+            INSERT INTO timers (label, is_reminder, duration_s, due_at, next_announce_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (label, int(is_reminder), duration_s, due_at, due_at),
+        )
+
+    def list_timers(self) -> list[dict[str, Any]]:
+        """Return all timers, soonest first."""
+        return self._read("SELECT * FROM timers ORDER BY due_at, id")
+
+    def list_due_timers(self, now: float) -> list[dict[str, Any]]:
+        """Return timers that should be spoken now."""
+        return self._read(
+            "SELECT * FROM timers WHERE next_announce_at <= ? ORDER BY due_at, id", (now,)
+        )
+
+    def update_timer(
+        self,
+        timer_id: int,
+        *,
+        label: str | None = None,
+        duration_s: int | None = None,
+        due_at: float | None = None,
+    ) -> None:
+        """Rename a timer, or restart its countdown when `due_at` is given."""
+        if label is not None:
+            self._write("UPDATE timers SET label = ? WHERE id = ?", (label, timer_id))
+        if due_at is not None:
+            self._write(
+                """
+                UPDATE timers
+                SET duration_s = COALESCE(?, duration_s), due_at = ?, next_announce_at = ?,
+                    announcements = 0
+                WHERE id = ?
+                """,
+                (duration_s, due_at, due_at, timer_id),
+            )
+
+    def mark_timer_announced(self, timer_id: int, *, next_announce_at: float | None) -> None:
+        self._write(
+            "UPDATE timers SET announcements = announcements + 1, next_announce_at = ? WHERE id = ?",
+            (next_announce_at, timer_id),
+        )
+
+    def delete_timers(self, timer_ids: list[int]) -> None:
+        for timer_id in timer_ids:
+            self._write("DELETE FROM timers WHERE id = ?", (timer_id,))
+
+    def delete_answered_timers(self, *, include_missed: bool = False) -> int:
+        """Delete timers that rang; missed ones stay on the HUD unless included."""
+        return self._write(
+            "DELETE FROM timers WHERE announcements > 0 AND (? OR next_announce_at IS NOT NULL)",
+            (int(include_missed),),
+        )
+
     def list_recent_errors(self, limit: int = 10) -> list[dict[str, Any]]:
         """Return the most recent failed or unsupported interactions ordered newest-first."""
         conn = get_connection(self.db_path)

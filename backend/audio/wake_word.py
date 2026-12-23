@@ -29,6 +29,12 @@ def play_wake_chime(sample_rate: int = 24000, blocking: bool = False) -> None:
     sd.play(chime, samplerate=sample_rate, blocking=blocking)
 
 
+def play_timer_chime() -> None:
+    """Play the chime twice so a finished timer sounds different from the wake chime."""
+    for _ in range(2):
+        play_wake_chime(blocking=True)
+
+
 class _WakeEngine(Protocol):
     name: str
     chunk_samples: int

@@ -9,12 +9,14 @@ from typing import Any
 
 from backend.db.repository import JarvisRepository
 from backend.router.normalizer import is_compound_command, normalize_transcript
+from backend.router.timer_commands import parse_timer_command
 from backend.system_tools.apps import manage_app, resolve_app_spec
 from backend.system_tools.brightness import control_brightness
 from backend.system_tools.contracts import ConfirmationGate, PendingConfirmation, make_result
 from backend.system_tools.media_focus import control_media_focus
 from backend.system_tools.performance import get_performance_status
 from backend.system_tools.risk import ToolRunner
+from backend.system_tools.timers import run_timer_command
 from backend.system_tools.volume import control_volume
 from backend.system_tools.workspace import open_workspace
 
@@ -246,14 +248,14 @@ class FastPathRouter:
             )
 
         # 3. Another recognised fast-path command cancels pending and executes that command
-        if perf_pair := self._match_performance_pair(normalized):
+        if and_match := self._match_with_and(normalized):
             self.confirmation_gate.pop_active()
             self._reprompted_pending = None
             return (
                 True,
                 FastPathMatch(
-                    tool_name="performance",
-                    result=perf_pair,
+                    tool_name=and_match[0],
+                    result=and_match[1],
                     latency_ms=(time.perf_counter() - t0) * 1000.0,
                 ),
             )
@@ -361,11 +363,11 @@ class FastPathRouter:
         if handled:
             return pending_res
 
-        # Allow single-tool read-only performance metric pairs locally (₹0, <50 ms)
-        if perf_pair := self._match_performance_pair(normalized):
+        # Single commands that may contain "and" are matched before the compound check
+        if and_match := self._match_with_and(normalized):
             return FastPathMatch(
-                tool_name="performance",
-                result=perf_pair,
+                tool_name=and_match[0],
+                result=and_match[1],
                 latency_ms=(time.perf_counter() - t0) * 1000.0,
             )
 
@@ -385,6 +387,19 @@ class FastPathRouter:
             result=result,
             latency_ms=(time.perf_counter() - t0) * 1000.0,
         )
+
+    def _match_with_and(self, text: str) -> tuple[str, dict[str, Any]] | None:
+        """Match "1 hour and 30 minutes" timers and "battery and ram" status checks."""
+        if command := parse_timer_command(text):
+            return (
+                "timers",
+                self.runner.run(
+                    "timers", command.action, lambda: run_timer_command(self.repository, command)
+                ),
+            )
+        if perf_pair := self._match_performance_pair(text):
+            return ("performance", perf_pair)
+        return None
 
     def _match_performance_pair(self, text: str) -> dict[str, Any] | None:
         """Match combined two-metric read-only status queries locally without hitting Vertex AI."""
