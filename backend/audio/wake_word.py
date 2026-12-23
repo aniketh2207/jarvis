@@ -15,6 +15,38 @@ from backend.audio.stream import SingleAudioStream
 logger = logging.getLogger(__name__)
 
 
+PRE_SPEECH_CHUNKS = 12  # 360 ms at 30 ms per chunk
+WAKE_TAIL_CHUNKS = 8
+CHIME_WINDOW_CHUNKS = 40  # The chime is over by then, even with a slow speaker
+CHIME_TONES_HZ = (587.33, 880.00)  # D5, A5
+
+
+def is_chime(chunk: np.ndarray, sample_rate: int = 16000) -> bool:
+    """Return True when most of the sound in a chunk is one of the chime's two tones."""
+    signal = chunk.astype(np.float32)
+    energy = float(np.sum(signal**2))
+    if energy <= 0:
+        return False
+    angles = 2.0 * np.pi * np.arange(signal.size) / sample_rate
+    tone_energy = sum(
+        abs(np.sum(signal * np.exp(-1j * hz * angles))) ** 2 * 2 / signal.size
+        for hz in CHIME_TONES_HZ
+    )
+    return bool(tone_energy >= 0.6 * energy)
+
+
+def command_start(speech_flags: list[bool]) -> int:
+    """Return where to begin in the audio kept from before speech was detected.
+
+    Always keep the last 360 ms. Keep more only while it is unbroken speech, so a pause
+    after "Hey Jarvis" cuts the wake word off.
+    """
+    start = max(0, len(speech_flags) - PRE_SPEECH_CHUNKS)
+    while start > 0 and any(speech_flags[max(0, start - 3) : start]):
+        start -= 1
+    return start
+
+
 def play_wake_chime(sample_rate: int = 24000, blocking: bool = False) -> None:
     """Play a brief, non-blocking-safe local confirmation chime in memory."""
     import sounddevice as sd
@@ -23,8 +55,8 @@ def play_wake_chime(sample_rate: int = 24000, blocking: bool = False) -> None:
     t2 = np.linspace(0.0, 0.095, int(sample_rate * 0.095), endpoint=False, dtype=np.float32)
     fade1 = np.hanning(len(t1) * 2)[: len(t1)].astype(np.float32)
     fade2 = np.linspace(1.0, 0.0, len(t2), dtype=np.float32)
-    tone1 = 0.16 * np.sin(2.0 * np.pi * 587.33 * t1) * fade1  # D5
-    tone2 = 0.18 * np.sin(2.0 * np.pi * 880.00 * t2) * fade2  # A5
+    tone1 = 0.16 * np.sin(2.0 * np.pi * CHIME_TONES_HZ[0] * t1) * fade1  # D5
+    tone2 = 0.18 * np.sin(2.0 * np.pi * CHIME_TONES_HZ[1] * t2) * fade2  # A5
     chime = np.concatenate([tone1, tone2]).astype(np.float32)
     sd.play(chime, samplerate=sample_rate, blocking=blocking)
 
@@ -248,12 +280,8 @@ class WakeWordSession:
 
         Returns 1D float32 audio in [-1.0, 1.0] (or empty array if no speech detected).
         """
-        if play_chime:
-            self.stream.mute_input()
-            try:
-                play_wake_chime(blocking=True)
-            finally:
-                self.stream.unmute_input()
+        if play_chime:  # The mic stays on, so words spoken over the chime are kept
+            play_wake_chime(blocking=False)
 
         start_timeout = (
             self.speech_start_timeout_s
@@ -265,8 +293,13 @@ class WakeWordSession:
         vad_chunk = self.vad_frame_samples
         acc = np.empty(0, dtype=np.int16)
 
+        # The end of "Hey Jarvis" and the chime must not count as the start of a command, but
+        # that audio is kept in case the command began straight away.
+        ignore_chunks = WAKE_TAIL_CHUNKS if play_chime else 0
         # Keep ~360ms pre-speech buffer so initial consonants aren't clipped
-        pre_speech_chunks: deque[np.ndarray] = deque(maxlen=12)
+        pre_speech_chunks: deque[np.ndarray] = deque(maxlen=PRE_SPEECH_CHUNKS + ignore_chunks)
+        pre_speech_flags: deque[bool] = deque(maxlen=pre_speech_chunks.maxlen)
+        chime_chunks = CHIME_WINDOW_CHUNKS if play_chime else 0
         captured_chunks: list[np.ndarray] = []
 
         speech_started = False
@@ -322,15 +355,23 @@ class WakeWordSession:
                     # Require both energy above noise floor AND Silero VAD speech agreement
                     is_speech = rms >= min_speech_rms and vad_score >= 0.30
 
+                    if chime_chunks > 0:
+                        chime_chunks -= 1
+                        is_speech = is_speech and not is_chime(chunk)
+
                     if not speech_started:
                         pre_speech_chunks.append(chunk)
-                        if is_speech:
+                        pre_speech_flags.append(is_speech)
+                        if ignore_chunks > 0:
+                            ignore_chunks -= 1
+                        elif is_speech:
                             consecutive_speech += 1
                             if consecutive_speech >= 3:
                                 speech_started = True
                                 speech_frame_count = consecutive_speech
                                 last_speech_time = time.monotonic()
-                                captured_chunks.extend(pre_speech_chunks)
+                                begin = command_start(list(pre_speech_flags))
+                                captured_chunks.extend(list(pre_speech_chunks)[begin:])
                                 pre_speech_chunks.clear()
                                 last_speech_chunk_idx = len(captured_chunks)
                         else:

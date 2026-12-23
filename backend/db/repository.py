@@ -304,6 +304,16 @@ class JarvisRepository:
         for timer_id in timer_ids:
             self._write("DELETE FROM timers WHERE id = ?", (timer_id,))
 
+    def silence_answered_timers(self) -> int:
+        """Stop timers that rang from repeating; they stay on the HUD and can be snoozed."""
+        return self._write(
+            """
+            UPDATE timers SET announcements = 2, next_announce_at = NULL
+            WHERE announcements > 0 AND next_announce_at IS NOT NULL
+            """,
+            (),
+        )
+
     def delete_answered_timers(self, *, include_missed: bool = False) -> int:
         """Delete timers that rang; missed ones stay on the HUD unless included."""
         return self._write(

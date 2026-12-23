@@ -20,7 +20,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.audio.stream import SingleAudioStream  # noqa: E402
-from backend.audio.stt import SpeechToText  # noqa: E402
+from backend.audio.stt import SpeechToText, build_vocabulary_hint  # noqa: E402
 from backend.audio.tts import ChirpTTS  # noqa: E402
 from backend.audio.wake_word import WakeWordSession, play_timer_chime  # noqa: E402
 from backend.brain.circuit_breaker import DailyCapExceededError, DailyCircuitBreaker  # noqa: E402
@@ -815,6 +815,12 @@ _TIMER_ACK_WORDS = frozenset({"ok", "okay", "yes", "yeah", "yep", "sure", "done"
 MIN_TIMER_REPLY_WINDOW_S = 5.0
 
 
+def is_wake_phrase(transcript: str) -> bool:
+    """Return True when only "Hey Jarvis" itself was heard."""
+    words = re.sub(r"[^\w\s]", "", transcript.lower()).split()
+    return words in (["jarvis"], ["hey", "jarvis"])
+
+
 def is_timer_ack(transcript: str) -> bool:
     return re.sub(r"[^\w\s]", "", transcript.lower()).strip() in _TIMER_ACK_WORDS
 
@@ -967,6 +973,11 @@ def run_voice_loop(
         model_name=settings.stt_model,
         device=settings.stt_device,
         compute_type=settings.stt_compute_type,
+        initial_prompt=build_vocabulary_hint(
+            routine.name for routine in fast_path.routines.routines.values()
+        )
+        if fast_path is not None
+        else build_vocabulary_hint(),
     )
     stt.warmup()
     tts.warmup()
@@ -981,8 +992,13 @@ def run_voice_loop(
         return (stop_fn is not None and stop_fn()) or due_timers.poll()
 
     def _answer_timers() -> None:
-        """The user responded, so timers that already rang are finished."""
+        """The user acknowledged the timers that rang, so they are finished."""
         if repo.delete_answered_timers() and hud is not None:
+            hud.emit_recent()
+
+    def _silence_timers() -> None:
+        """The user said something else: stop repeating, but keep the timer for a snooze."""
+        if repo.silence_answered_timers() and hud is not None:
             hud.emit_recent()
 
     mic_stream = SingleAudioStream(
@@ -1100,7 +1116,7 @@ def run_voice_loop(
                             _emit_state(hud, "thinking", "Transcribing...")
                             transcript, stt_ms = stt.transcribe(audio_f32)
 
-                        if not transcript:
+                        if not transcript or is_wake_phrase(transcript):
                             handle_wake_only(
                                 wake_label=wake_session.engine_name,
                                 repo=repo,
@@ -1155,7 +1171,7 @@ def run_voice_loop(
                     continue
                 finally:
                     if not timer_alert:
-                        _answer_timers()
+                        _silence_timers()
 
                 # Multi-turn follow-up window (up to 8s for pending confirmation; immediate on barge-in)
                 while max_turns <= 0 or turns < max_turns:
@@ -1289,7 +1305,7 @@ def run_voice_loop(
                             barge_in_factory=barge_in_factory,
                         )
                         cooldown.mark_used()
-                        _answer_timers()
+                        _silence_timers()
                         timer_alert = False
                     except stream_errors as exc:
                         _handle_turn_error(exc, label="follow-up-stream")

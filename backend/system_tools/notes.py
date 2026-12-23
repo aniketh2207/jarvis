@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Literal
 
@@ -14,6 +15,8 @@ from backend.system_tools.contracts import make_result
 MAX_SPOKEN_TODOS = 5
 SUMMARY_LIMIT = 50
 _ARTICLES = frozenset({"a", "an", "the", "my"})
+_SAME_WORD = {"by": "buy", "bye": "buy", "bi": "buy", "buying": "buy", "bought": "buy"}
+_TODO_MATCH = 0.75
 
 NoteAction = Literal[
     "add_note", "add_todo", "complete_todo", "list_todos", "read_last", "export", "summarize"
@@ -27,13 +30,20 @@ class NoteCommand:
 
 
 def run_note_command(
-    repository: JarvisRepository, command: NoteCommand, *, export_dir: Path | None = None
+    repository: JarvisRepository,
+    command: NoteCommand,
+    *,
+    export_dir: Path | None = None,
+    show_text: bool = True,
 ) -> dict[str, Any]:
-    """Carry out a note command and return the strict JSON envelope."""
+    """Carry out a note command and return the strict JSON envelope.
+
+    With `show_text` off, no saved words are in the result, so the model can receive it.
+    """
     if command.action in ("add_note", "add_todo"):
         return _add(repository, command)
     if command.action == "complete_todo":
-        return _complete(repository, command.text)
+        return _complete(repository, command.text, show_text=show_text)
     if command.action == "list_todos":
         return _list_todos(repository)
     if command.action == "read_last":
@@ -70,7 +80,8 @@ def _words(text: str) -> str:
     from backend.router.normalizer import words_to_numbers  # The router package imports this module
 
     cleaned = re.sub(r"[^\w\s]", "", text.lower().replace("-", " "))
-    return words_to_numbers(" ".join(w for w in cleaned.split() if w not in _ARTICLES))
+    words = [_SAME_WORD.get(w, w) for w in cleaned.split() if w not in _ARTICLES]
+    return words_to_numbers(" ".join(words))
 
 
 def find_open_todos(repository: JarvisRepository, spoken: str) -> list[dict[str, Any]]:
@@ -82,19 +93,45 @@ def find_open_todos(repository: JarvisRepository, spoken: str) -> list[dict[str,
         return todos[index - 1 : index] if index >= 1 else []
     if exact := [t for t in todos if _words(t["text"]) == wanted]:
         return exact[:1]
-    return [t for t in todos if wanted and set(wanted.split()) <= set(_words(t["text"]).split())]
+    words = wanted.split()
+    if not words:
+        return []
+    if matches := [t for t in todos if set(words) <= set(_words(t["text"]).split())]:
+        return matches
+    # Nothing has those words, so accept ones that sound close
+    scores = [(_closeness(words, _words(t["text"]).split()), t) for t in todos]
+    return [t for score, t in scores if score >= _TODO_MATCH]
 
 
-def _complete(repository: JarvisRepository, spoken: str) -> dict[str, Any]:
+def _closeness(wanted: list[str], saved: list[str]) -> float:
+    """Return how well each wanted word is found among the saved ones, from 0 to 1."""
+    if not saved:
+        return 0.0
+    best = [max(SequenceMatcher(None, w, s).ratio() for s in saved) for w in wanted]
+    return sum(best) / len(best)
+
+
+def _complete(repository: JarvisRepository, spoken: str, *, show_text: bool) -> dict[str, Any]:
     matches = find_open_todos(repository, spoken)
     if not matches:
         return make_result("error", "todo_complete", "I couldn't find that on your list, sir.")
     if len(matches) > 1:
         return make_result(
-            "error", "todo_complete", f"{len(matches)} to-dos match that, sir. Say its number."
+            "error",
+            "todo_complete",
+            f"{len(matches)} to-dos match that, sir. {_numbered(repository, matches)}Say its number."
+            if show_text
+            else f"{len(matches)} to-dos match that, sir. Say its number.",
         )
     repository.complete_todo(matches[0]["id"])
-    return make_result("ok", "todo_complete", "Marked as done, sir.")
+    what = f": {matches[0]['text']}" if show_text else ""
+    return make_result("ok", "todo_complete", f"Marked as done, sir{what}.")
+
+
+def _numbered(repository: JarvisRepository, matches: list[dict[str, Any]]) -> str:
+    """Return the matches with their places in the full list."""
+    ids = [t["id"] for t in repository.list_notes("todo")]
+    return "".join(f"{ids.index(t['id']) + 1}: {t['text']}. " for t in matches[:MAX_SPOKEN_TODOS])
 
 
 def export_notes(

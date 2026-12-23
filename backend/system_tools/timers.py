@@ -91,6 +91,9 @@ def run_timer_command(
         return make_result("error", f"timer_{command.action}", "No timers are running, sir.")
 
     matches = _select(rows, command.selector)
+    if command.action == "snooze" and command.selector == TimerSelector():
+        # Snoozing is about the timer that finished last, even if another is running
+        matches = [row for row in rows if timer_state(row) != "running"][-1:] or matches
     if command.action == "cancel" and command.selector.everything:
         repository.delete_timers([row["id"] for row in rows])
         return make_result("ok", "timer_cancel", "All timers cancelled, sir.")
@@ -112,6 +115,17 @@ def run_timer_command(
         renamed = describe_timer({**row, "label": command.label})
         return make_result("ok", "timer_rename", f"Renamed it to {renamed}, sir.")
     return _retime(repository, row, command, current)
+
+
+def set_several(
+    repository: JarvisRepository, commands: list[TimerCommand], *, now: float | None = None
+) -> dict[str, Any]:
+    """Set every timer in one sentence, or none of them if one has a bad length."""
+    if any(not 1 <= (c.seconds or 0) <= MAX_TIMER_SECONDS for c in commands):
+        return make_result("error", "timer_set", "Timers can run for up to 24 hours, sir.")
+    current = time.time() if now is None else now
+    messages = [str(_set(repository, command, current)["message"]) for command in commands]
+    return make_result("ok", "timer_set", " ".join(messages), {"count": len(commands)})
 
 
 def _set(repository: JarvisRepository, command: TimerCommand, now: float) -> dict[str, Any]:

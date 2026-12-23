@@ -335,8 +335,8 @@ def test_unanswered_timer_repeats_once(
     assert timer_snapshot(repo)[0]["state"] == "missed"
 
 
-@pytest.mark.parametrize("reply", ["Okay.", "Thank you.", "how long is left"])
-def test_any_reply_finishes_the_timer(
+@pytest.mark.parametrize("reply", ["Okay.", "Thank you."])
+def test_an_acknowledgement_finishes_the_timer(
     repo: JarvisRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reply: str
 ) -> None:
     _add_due(repo)
@@ -344,12 +344,60 @@ def test_any_reply_finishes_the_timer(
     assert repo.list_timers() == []
 
 
-def test_waking_jarvis_later_finishes_the_timer(
+def test_another_reply_stops_the_repeat_but_keeps_the_timer(
+    repo: JarvisRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _add_due(repo)
+    _Loop(repo, tmp_path, monkeypatch, wakes=["timer"], replies=["how long is left"])
+    assert timer_snapshot(repo)[0]["state"] == "missed"
+    assert repo.list_due_timers(time.time() + 3600) == []
+
+
+def test_waking_jarvis_later_stops_the_repeat_but_keeps_the_timer(
     repo: JarvisRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _add_due(repo)
     _Loop(repo, tmp_path, monkeypatch, wakes=["timer", "wake"], replies=[])
+    assert timer_snapshot(repo)[0]["state"] == "missed"
+
+
+def test_snooze_picks_the_finished_timer_over_a_running_one(repo: JarvisRepository) -> None:
+    _add_due(repo)
+    take_due_announcement(repo)
+    repo.silence_answered_timers()
+    repo.add_timer(label="tea", is_reminder=False, duration_s=600, due_at=time.time() + 600)
+    run_timer_command(repo, TimerCommand("snooze", 60))
+    left = {row["label"]: row["due_at"] - time.time() for row in repo.list_timers()}
+    assert left["pasta"] == pytest.approx(60, abs=2) and left["tea"] == pytest.approx(600, abs=2)
+
+
+@pytest.mark.parametrize(
+    ("spoken", "minutes"),
+    [
+        ("Set one timer for 10 minutes and one time for 5 minutes.", [5, 10]),
+        ("set a timer for 10 minutes and one for 5 minutes", [5, 10]),
+        ("set a timer for 10 minutes and another timer for 5 minutes", [5, 10]),
+        ("set two timers for 10 minutes and 5 minutes", [5, 10]),
+        ("set a timer for 1 hour and 30 minutes", [90]),
+        ("set a timer for 1 hour and 30 minutes and another for 5 minutes", [5, 90]),
+        ("set a timer for 5 minutes and a 10 minute timer", [5, 10]),
+    ],
+)
+def test_two_timers_in_one_sentence(
+    repo: JarvisRepository, spoken: str, minutes: list[int]
+) -> None:
+    router = FastPathRouter(repository=repo, confirmation_gate=ConfirmationGate())
+    match = router.route(spoken)
+    assert match is not None and match.result["status"] == "ok"
+    assert [row["duration_s"] // 60 for row in repo.list_timers()] == minutes
+
+
+def test_two_timers_are_set_together_or_not_at_all(repo: JarvisRepository) -> None:
+    router = FastPathRouter(repository=repo, confirmation_gate=ConfirmationGate())
+    match = router.route("set a timer for 10 minutes and one for 30 hours")
+    assert match is not None and match.result["status"] == "error"
     assert repo.list_timers() == []
+    assert router.route("set a timer for 10 minutes and open notepad") is None
 
 
 def test_snooze_reply_keeps_the_timer(

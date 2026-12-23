@@ -471,45 +471,51 @@ def test_process_transcript_never_calls_vertex_on_dismissal(tmp_path: Path) -> N
     assert summary["total_cost_inr"] == 0.0
 
 
-def test_capture_utterance_mutes_mic_during_chime(monkeypatch: pytest.MonkeyPatch) -> None:
+def _listen_after_wake_word(
+    monkeypatch: pytest.MonkeyPatch, sounds: str, *, play_chime: bool = True
+) -> list[int]:
+    """Capture 30 ms chunks (s = speech, . = quiet, c = chime) and return those kept."""
     pytest.importorskip("openwakeword")
     from backend.audio import wake_word
 
     stream = SingleAudioStream(sample_rate=16000, channels=1, frame_samples=480)
     session = wake_word.WakeWordSession(
-        stream,
-        engine="openwakeword",
-        vad_silence_timeout_s=0.1,
-        speech_start_timeout_s=0.05,
-        max_utterance_seconds=0.2,
+        stream, engine="openwakeword", vad_silence_timeout_s=0.05, speech_start_timeout_s=0.05
     )
-    events: list[tuple[str, bool]] = []
-    orig_mute = stream.mute_input
-    orig_unmute = stream.unmute_input
+    tone = np.sin(2 * np.pi * 880.0 * np.arange(480) / 16000) * 3000
+    noise = np.random.default_rng(0).normal(0, 1000, 480)
 
-    def _spy_mute() -> None:
-        events.append(("mute", stream._muted))
-        orig_mute()
+    def _chime(blocking: bool = False, **_kw: Any) -> None:
+        assert not blocking and not stream._muted  # The mic must stay on
+        for number, sound in enumerate(sounds):
+            chunk = {"s": noise, "c": tone}.get(sound, np.zeros(480)).astype(np.int16)
+            chunk[0] = number  # Lets the test see which chunks were kept
+            stream._callback(chunk[:, None], 480, None, 0)
 
-    def _spy_unmute() -> None:
-        events.append(("unmute", stream._muted))
-        orig_unmute()
-
-    def _spy_chime(sample_rate: int = 24000, blocking: bool = False) -> None:
-        events.append(("chime", blocking))
-        # Simulate chime leaking into mic while muted
-        loud = np.full((480, 1), 15000, dtype=np.int16)
-        stream._callback(loud, 480, None, 0)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(stream, "mute_input", _spy_mute)
-    monkeypatch.setattr(stream, "unmute_input", _spy_unmute)
-    monkeypatch.setattr(wake_word, "play_wake_chime", _spy_chime)
-
-    audio = session.capture_utterance(play_chime=True)
-    assert events == [("mute", False), ("chime", True), ("unmute", True)]
-    assert audio.size == 0
-    assert stream._muted is False
+    monkeypatch.setattr(wake_word, "play_wake_chime", _chime)
+    monkeypatch.setattr(session.vad, "predict", lambda *_a, **_kw: 1.0)
+    if not play_chime:
+        _chime()
+    audio = session.capture_utterance(play_chime=play_chime)
     session.close()
+    if audio.size == 0:
+        return []
+    gain = float(np.max(np.abs(audio))) / (3000 if "s" not in sounds else np.abs(noise).max())
+    return [round(float(v) / gain) for v in audio[::480]]
+
+
+def test_words_spoken_over_the_chime_are_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    kept = _listen_after_wake_word(monkeypatch, "s" * 30 + "....")
+    assert kept[0] == 0
+
+
+def test_a_pause_after_the_wake_word_cuts_it_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    kept = _listen_after_wake_word(monkeypatch, "sssss" + "." * 16 + "s" * 20 + "....")
+    assert 5 <= kept[0] <= 21
+
+
+def test_the_chime_and_wake_word_alone_are_not_a_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _listen_after_wake_word(monkeypatch, "sssss....." + "c" * 12 + "." * 10) == []
 
 
 def test_tts_fallback_guards_double_playback_and_logs_both(

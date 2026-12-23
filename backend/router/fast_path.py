@@ -9,9 +9,10 @@ from pathlib import Path
 from typing import Any
 
 from backend.db.repository import JarvisRepository
+from backend.router.corrections import closest, correct_misheard
 from backend.router.note_commands import parse_note_command
 from backend.router.normalizer import is_compound_command, normalize_transcript
-from backend.router.timer_commands import parse_timer_command
+from backend.router.timer_commands import parse_several_timers, parse_timer_command
 from backend.system_tools.apps import manage_app, resolve_app_spec
 from backend.system_tools.brightness import control_brightness
 from backend.system_tools.contracts import ConfirmationGate, PendingConfirmation, make_result
@@ -26,11 +27,14 @@ from backend.system_tools.routines import (
     join_phrases,
     short_name,
 )
-from backend.system_tools.timers import run_timer_command
+from backend.system_tools.timers import run_timer_command, set_several
 from backend.system_tools.volume import control_volume
 from backend.system_tools.workspace import open_workspace
 
 CONFIRMATION_TIMEOUT_S = 8.0
+ROUTINE_MATCH = 0.7
+BARE_ROUTINE_MATCH = 0.85
+_RUN_ROUTINE = re.compile(r"(?:run|start|begin|activate|launch|do)\s+(?:(?:my|the)\s+)?(.+)")
 
 _CONFIRM_WORDS = frozenset({
     "yes",
@@ -432,30 +436,30 @@ class FastPathRouter:
         if handled:
             return pending_res
 
-        # Single commands that may contain "and" are matched before the compound check
-        if and_match := self._match_with_and(normalized):
-            return FastPathMatch(
-                tool_name=and_match[0],
-                result=and_match[1],
-                latency_ms=(time.perf_counter() - t0) * 1000.0,
-            )
-
-        # Compound commands ALWAYS fall through to Vertex AI
-        if is_compound_command(normalized):
-            return None
-
-        match_result = self._match_single_intent(normalized)
+        match_result = self._match_command(normalized)
+        if match_result is None and (corrected := correct_misheard(normalized)):
+            match_result = self._match_command(corrected)
+        if match_result is None and (routine_result := self._match_misheard_routine(normalized)):
+            match_result = ("routine", routine_result)
         if match_result is None:
             return None
 
         tool_name, result = match_result
-        result = self._shorten_confirmation_prompt(result)
+        if tool_name != "routine":  # A routine words its own question
+            result = self._shorten_confirmation_prompt(result)
 
         return FastPathMatch(
             tool_name=tool_name,
             result=result,
             latency_ms=(time.perf_counter() - t0) * 1000.0,
         )
+
+    def _match_command(self, text: str) -> tuple[str, dict[str, Any]] | None:
+        """Match one command; compound ones not known here always go to Vertex AI."""
+        # Single commands that may contain "and" are matched before the compound check
+        if and_match := self._match_with_and(text):
+            return and_match
+        return None if is_compound_command(text) else self._match_single_intent(text)
 
     def _match_with_and(self, text: str) -> tuple[str, dict[str, Any]] | None:
         """Match timers ("1 hour and 30 minutes"), routine names and "battery and ram" checks."""
@@ -467,6 +471,11 @@ class FastPathRouter:
                 self.runner.run(
                     "timers", command.action, lambda: run_timer_command(self.repository, command)
                 ),
+            )
+        if several := parse_several_timers(text):
+            return (
+                "timers",
+                self.runner.run("timers", "set", lambda: set_several(self.repository, several)),
             )
         if perf_pair := self._match_performance_pair(text):
             return ("performance", perf_pair)
@@ -484,7 +493,7 @@ class FastPathRouter:
                 return self._no_routine("You have no routines yet, sir.")
             return make_result("ok", "routine_list", f"Your routines: {join_phrases(names)}.")
 
-        m = re.fullmatch(r"(?:run|start|begin|activate|launch|do)\s+(?:(?:my|the)\s+)?(.+)", text)
+        m = _RUN_ROUTINE.fullmatch(text)
         if m is None:
             return None
         spoken = m.group(1)
@@ -493,7 +502,26 @@ class FastPathRouter:
             spoken.endswith((" mode", " routine")) or spoken == normalize_transcript(routine.name)
         ):
             return self._run_routine(routine)
-        if spoken.endswith(" routine") and not is_compound_command(spoken):
+        return None
+
+    def _match_misheard_routine(self, text: str) -> dict[str, Any] | None:
+        """Handle "run steady mode" for study mode, or a name whose "run" was not heard."""
+        routines = self.routines.routines
+        m = _RUN_ROUTINE.fullmatch(text)
+        if m is None:
+            routine = routines.get(short_name(text))
+            is_full_name = routine is not None and text == normalize_transcript(routine.name)
+            return self._run_routine(routine) if routine and is_full_name else None
+
+        spoken = m.group(1)
+        if is_compound_command(spoken):
+            return None
+        name = re.sub(r" (?:mode|mood|mod|more|routine)$", "", spoken)
+        # Without "mode" or "routine" it may be something else, so it must be closer
+        cutoff = ROUTINE_MATCH if name != spoken else BARE_ROUTINE_MATCH
+        if key := closest(name, routines, cutoff):
+            return self._run_routine(routines[key])
+        if spoken.endswith(" routine"):
             return self._no_routine(f"I don't have a {spoken}, sir.")
         return None
 

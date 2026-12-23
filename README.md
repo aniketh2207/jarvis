@@ -49,6 +49,7 @@ Key settings:
 - `GOOGLE_CLOUD_PROJECT`: your GCP project ID.
 - `VERTEX_MODEL`: defaults to `gemini-3.5-flash-lite` (`thinking_level=minimal`).
 - `VERTEX_DAILY_CAP`: daily request circuit breaker (default `100`, reset by local calendar day).
+- `STT_MODEL`: default `small.en`, which also receives a list of Jarvis words and your routine names.
 - `STT_DEVICE`: `cuda` (default, <1.2 GB VRAM) or `cpu` fallback.
 - `SPEECH_START_TIMEOUT_S`: seconds after the wake chime to start speaking (default `2.5`).
 - `BARGE_IN_ENABLED`: allow interrupting spoken replies with the wake word on the single mic stream (default `true`; set `false` if loud speakers self-trigger).

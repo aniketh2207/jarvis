@@ -316,7 +316,9 @@ class ToolExecutor:
                 return self.runner.refuse("The model can only add notes or complete to-dos.")
             command = NoteCommand(op, str(params.get("text", "")).strip())  # type: ignore[arg-type]
             return self.runner.run(
-                "notes", op, lambda: run_note_command(self.repository, command)
+                "notes",
+                op,
+                lambda: run_note_command(self.repository, command, show_text=False),
             )
 
         if name == "read_database":

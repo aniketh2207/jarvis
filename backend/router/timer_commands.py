@@ -63,6 +63,37 @@ def parse_timer_command(text: str) -> TimerCommand | None:
     )
 
 
+def parse_several_timers(text: str) -> list[TimerCommand]:
+    """Parse "a timer for 10 minutes and one for 5 minutes"; return [] if it is not that."""
+    if ";" in text or re.search(r"\b(?:then|also)\b", text):
+        return []
+    text = re.sub(r"^(?:(?:set|start|create) )?\d timers (?:1 )?(?:for|of) ", "set a timer for ", text)
+    commands: list[TimerCommand] = []
+    # "1 hour and 30 minutes" is one length, so an "and" splits only where both sides work
+    parts = re.split(r" and ", text)
+    current = parts[0]
+    for part in parts[1:]:
+        later = re.sub(
+            rf"^(?:(?:set|start) )?(?:(?:an?|1|another|the)(?: other| more)? )?(?:timer? )?(?:for )?"
+            rf"(?=\d|an? {_UNIT}\b|half )",
+            "set a timer for ",
+            part,
+        )
+        if _parse_set(part):  # Already complete: "a 10 minute timer"
+            later = part
+        done = _parse_set(current)
+        joined = _parse_set(f"{current} and {part}")
+        if joined is None and done is not None and done.seconds and _parse_set(later):
+            commands.append(done)
+            current = later
+        else:
+            current = f"{current} and {part}"
+    last = _parse_set(current)
+    if not commands or last is None or not last.seconds:
+        return []
+    return [*commands, last]
+
+
 def _parse_list(text: str) -> TimerCommand | None:
     if re.fullmatch(
         r"(?:how (?:long|much time|much longer|many minutes) (?:is |are |do i have )?(?:left|remaining)|"
@@ -94,7 +125,7 @@ def _parse_reminder(text: str) -> TimerCommand | None:
 
 
 def _parse_set(text: str) -> TimerCommand | None:
-    start = r"(?:(?:set|start|create|make|begin)(?: me)? )?(?:up )?(?:an? |another |the |my )?"
+    start = r"(?:(?:set|start|create|make|begin)(?: me)? )?(?:up )?(?:an? |1 |another |the |my )?"
     if re.fullmatch(r"(?:set|start|create)(?: me)? (?:an? |another )(?:timer|alarm)", text):
         return TimerCommand("set")
     # "set a timer for 10 minutes", "set a pasta timer for 10 minutes"

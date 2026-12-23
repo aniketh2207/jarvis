@@ -112,12 +112,56 @@ def test_add_list_and_complete_todos(jarvis: _Jarvis) -> None:
     assert jarvis.say("what are my to-dos") == (
         "You have 2 to-dos, sir. 1: Buy two apples. 2: buy milk."
     )
-    assert "Say its number" in jarvis.say("mark buy done")
-    assert jarvis.say("mark the apples as done") == "Marked as done, sir."
-    assert jarvis.say("mark number one done") == "Marked as done, sir."
+    assert jarvis.say("mark buy done") == (
+        "2 to-dos match that, sir. 1: Buy two apples. 2: buy milk. Say its number."
+    )
+    assert jarvis.say("mark the apples as done") == "Marked as done, sir: Buy two apples."
+    assert jarvis.say("mark number one done") == "Marked as done, sir: buy milk."
     assert "couldn't find" in jarvis.say("mark number three done")
     assert jarvis.repo.list_notes("todo") == []
     assert jarvis.sent == []
+
+
+@pytest.mark.parametrize(
+    "heard",
+    ["What am I to do do?", "What are mine to do's?", "What are my 2D's?", "What are my to-doos?"],
+)
+def test_misheard_todo_list(heard: str) -> None:
+    assert parse_note_command(heard) == NoteCommand("list_todos")
+
+
+@pytest.mark.parametrize(
+    "spoken", ["What am I to do?", "what do I do", "what is a to do list app", "what are my duties"]
+)
+def test_other_questions_are_not_the_todo_list(spoken: str) -> None:
+    assert parse_note_command(spoken) is None
+
+
+@pytest.mark.parametrize(
+    "heard", ["add buy milk to my, to my to-do list", "Add by milk to my two-do list."]
+)
+def test_misheard_todo_is_saved_cleanly(heard: str) -> None:
+    assert parse_note_command(heard) == NoteCommand("add_todo", "buy milk")
+
+
+@pytest.mark.parametrize(
+    "heard",
+    [
+        "Can you mark buying milk as done in my list?",
+        "Mark by milk done.",
+        "mask buy milk done",
+        "mark by milks done",
+    ],
+)
+def test_misheard_todo_is_completed(jarvis: _Jarvis, heard: str) -> None:
+    jarvis.repo.add_note("todo", "buy milk to my")  # Saved before the fix
+    jarvis.repo.add_note("todo", "call the bank")
+    assert jarvis.say(heard) == "Marked as done, sir: buy milk to my."
+
+
+def test_unrelated_words_complete_nothing(jarvis: _Jarvis) -> None:
+    jarvis.repo.add_note("todo", "buy milk")
+    assert "couldn't find" in jarvis.say("mark water the plants done")
 
 
 def test_long_todo_list_is_shortened_aloud(jarvis: _Jarvis) -> None:
@@ -149,6 +193,13 @@ def test_model_can_write_but_never_read_notes(jarvis: _Jarvis) -> None:
         "write_note", {"operation": "complete_todo", "text": "something else"}
     )
     assert "Zebra" not in str(missed)
+    jarvis.repo.add_note("todo", f"{SECRET} too")
+    for spoken in ("locker", "locker too"):  # Two matches, then one
+        found = jarvis.executor.execute(
+            "write_note", {"operation": "complete_todo", "text": spoken}
+        )
+        assert "Zebra" not in str(found)
+    assert found["status"] == "ok"
     for query in ("recent_interactions", "errors", "workspaces", "cost_summary", "recent_costs"):
         assert "Zebra" not in str(jarvis.executor.execute("read_database", {"query_type": query}))
 

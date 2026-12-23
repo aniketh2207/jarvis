@@ -12,12 +12,15 @@ from backend.system_tools.notes import NoteCommand
 _LEAD_IN = re.compile(
     r"^(?:(?:hey\s+)?jarvis\b|please\b|kindly\b|(?:can|could|would|will)\s+you\b)[\s,.]*", re.I
 )
-_LIST = r"(?:to[\s-]?do(?:\s+list|s|'s)?|to[\s-]?dos\s+list|task\s+list)"
+# "to-do" is also heard as "two do", "to doos" or "to do do"
+_TO = r"(?:to|two|too|2)"
+_LIST = rf"(?:{_TO}[\s-]?do(?:o?'?s)?(?:\s+list)?|task\s+list)"
+_ANY_LIST = rf"(?:\s+(?:on|in|from|off)\s+(?:my\s+|the\s+)?(?:{_LIST}|list))"
 _MY = r"(?:my\s+|the\s+)?"
 
 # (pattern, action); a "text" group becomes the note's text.
 _PATTERNS: tuple[tuple[str, str], ...] = (
-    (rf"(?:add|put)\s+(?P<text>.+?)\s+(?:to|on|in|onto)\s+{_MY}{_LIST}", "add_todo"),
+    (rf"(?:add|put|ad|and)\s+(?P<text>.+?)\s+(?:to|on|in|onto)\s+{_MY}{_LIST}", "add_todo"),
     (rf"(?:add|make|create)\s+(?:a\s+)?(?:new\s+)?to[\s-]?do(?:\s+to|\s*[:,])?\s+(?P<text>.+)", "add_todo"),
     (
         r"(?:make|take|add|write|create)\s+(?:down\s+)?(?:a\s+)?(?:quick\s+)?note"
@@ -26,8 +29,8 @@ _PATTERNS: tuple[tuple[str, str], ...] = (
     ),
     (r"note\s+(?:that|down)\b[\s,:]*(?P<text>.*)", "add_note"),
     (
-        r"mark\s+(?P<text>.+?)\s+(?:as\s+)?(?:done|complete|completed|finished)"
-        rf"(?:\s+(?:on|in)\s+{_MY}{_LIST})?",
+        r"(?:mark|marked|mask)\s+(?P<text>.+?)\s+(?:as\s+|is\s+)?(?:done|complete|completed|finished)"
+        rf"{_ANY_LIST}?",
         "complete_todo",
     ),
     (rf"(?:check|tick|cross)\s+off\s+(?P<text>.+?)(?:\s+(?:from|on)\s+{_MY}(?:{_LIST}|list))?", "complete_todo"),
@@ -35,6 +38,12 @@ _PATTERNS: tuple[tuple[str, str], ...] = (
     (
         r"(?:what(?:'s|s|\s+is|\s+are)|read|read\s+me|read\s+out|list|show|show\s+me|check)\s+"
         rf"(?:(?:left\s+)?on\s+)?{_MY}{_LIST}",
+        "list_todos",
+    ),
+    # Misheard: "what are mine to do's", "what am I to do do", "what are my 2D's"
+    (
+        r"what(?:'s|s|\s+is|\s+are|\s+am)?\s+(?:on\s+)?(?:(?:my|mine|the|i)\s+)?"
+        rf"{_TO}[\s-]?(?:do[\s-]do'?s?|do+'?s|d'?s)",
         "list_todos",
     ),
     (
@@ -52,6 +61,12 @@ _PATTERNS: tuple[tuple[str, str], ...] = (
 _COMPILED = tuple((re.compile(pattern, re.I | re.S), action) for pattern, action in _PATTERNS)
 
 
+def _tidy_todo(text: str) -> str:
+    """Drop a repeated "to my" from the end, and fix "by milk"."""
+    text = re.sub(r"(?:[\s,]+(?:to|on|in)\s+(?:my|the))+$", "", text, flags=re.I)
+    return re.sub(r"^(?:by|bye|bi)\s", "buy ", text, flags=re.I)
+
+
 def parse_note_command(transcript: str) -> NoteCommand | None:
     """Return the note command in a raw transcript, or None if it is something else."""
     text = " ".join(transcript.replace("\u2019", "'").split())
@@ -61,5 +76,7 @@ def parse_note_command(transcript: str) -> NoteCommand | None:
     for pattern, action in _COMPILED:
         if match := pattern.fullmatch(text):
             content = (match.groupdict().get("text") or "").strip(" ,.:")
+            if action == "add_todo":
+                content = _tidy_todo(content)
             return NoteCommand(action, content)  # type: ignore[arg-type]
     return None

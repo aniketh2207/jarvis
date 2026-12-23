@@ -222,6 +222,32 @@ def test_a_routine_can_replace_a_waiting_question(
     assert [c[0] for c in jarvis.calls] == ["apps", "volume"]
 
 
+@pytest.mark.parametrize(
+    ("heard", "name"),
+    [
+        ("Run steady mode.", "Study mode"),
+        ("start my steady routine", "Study mode"),
+        ("run study more", "Study mode"),
+        ("Run, win down.", "Wind down"),
+        ("wind down", "Wind down"),
+    ],
+)
+def test_misheard_routine_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, heard: str, name: str
+) -> None:
+    jarvis = _Jarvis(tmp_path, monkeypatch, {"study mode": [VOLUME], "wind down": [VOLUME]})
+    assert jarvis.say(heard) == f"{name}: set the volume to 30."
+
+
+@pytest.mark.parametrize("spoken", ["study", "start dark mode", "run the numbers", "start a story"])
+def test_other_words_do_not_start_a_routine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spoken: str
+) -> None:
+    jarvis = _Jarvis(tmp_path, monkeypatch, {"study mode": [VOLUME], "wind down": [VOLUME]})
+    assert jarvis.router.route(spoken) is None
+    assert jarvis.calls == []
+
+
 def test_list_and_unknown_routines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     jarvis = _Jarvis(tmp_path, monkeypatch, {"study mode": [VOLUME], "night": [VOLUME]})
     assert jarvis.say("what routines do I have?") == "Your routines: study mode and night."
