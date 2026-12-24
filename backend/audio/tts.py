@@ -7,7 +7,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 import google.auth
 import numpy as np
@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 CHIRP_SAMPLE_RATE_HZ = 24000
 DEFAULT_TTS_TIMEOUT_S = 15.0
+STILL_ARRIVING_EXTRA_S = 30.0  # A reply still being written may take longer to read out
 
 
 def _is_timeout_error(exc: Exception) -> bool:
@@ -53,6 +54,38 @@ class TTSResult:
     first_audio_ms: float
     latency_ms: float
     interrupted: bool = False
+
+
+class _SpokenSentences:
+    """Sentences that may still be arriving; remembers which ones were already sent."""
+
+    def __init__(self, sentences: Iterable[str]) -> None:
+        self._sentences = iter(sentences)
+        self._lock = threading.Lock()  # Google's client reads them on its own thread
+        self._given_up = False
+        self.sent: list[str] = []
+
+    def _take(self) -> str | None:
+        sentence = next(self._sentences, None)
+        if sentence is not None:
+            self.sent.append(sentence)
+        return sentence
+
+    def __iter__(self) -> Iterator[str]:
+        while True:
+            with self._lock:
+                sentence = None if self._given_up else self._take()
+            if sentence is None:
+                return
+            yield sentence + " "
+
+    def everything(self) -> str:
+        """Stop the streaming attempt, wait for the rest and return the whole text."""
+        self._given_up = True
+        with self._lock:
+            while self._take() is not None:
+                pass
+        return " ".join(self.sent)
 
 
 class ChirpTTS:
@@ -88,7 +121,9 @@ class ChirpTTS:
         except Exception as exc:
             logger.debug("Chirp TTS warmup skipped: %s", exc)
 
-    def _stream_requests(self, text: str) -> Iterator[texttospeech.StreamingSynthesizeRequest]:
+    def _stream_requests(
+        self, text: str | _SpokenSentences
+    ) -> Iterator[texttospeech.StreamingSynthesizeRequest]:
         config = texttospeech.StreamingSynthesizeConfig(
             voice=texttospeech.VoiceSelectionParams(
                 language_code=self.language_code,
@@ -100,13 +135,14 @@ class ChirpTTS:
             ),
         )
         yield texttospeech.StreamingSynthesizeRequest(streaming_config=config)
-        yield texttospeech.StreamingSynthesizeRequest(
-            input=texttospeech.StreamingSynthesisInput(text=text)
-        )
+        for piece in (text,) if isinstance(text, str) else text:
+            yield texttospeech.StreamingSynthesizeRequest(
+                input=texttospeech.StreamingSynthesisInput(text=piece)
+            )
 
     def _play_streaming(
         self,
-        text: str,
+        text: str | _SpokenSentences,
         t0: float,
         on_level: Callable[[float], None] | None = None,
         *,
@@ -120,7 +156,8 @@ class ChirpTTS:
 
             responses = self._client.streaming_synthesize(
                 requests=self._stream_requests(text),
-                timeout=getattr(self, "timeout_s", DEFAULT_TTS_TIMEOUT_S),
+                timeout=getattr(self, "timeout_s", DEFAULT_TTS_TIMEOUT_S)
+                + (0.0 if isinstance(text, str) else STILL_ARRIVING_EXTRA_S),
             )
             with sd.RawOutputStream(
                 samplerate=CHIRP_SAMPLE_RATE_HZ,
@@ -234,7 +271,7 @@ class ChirpTTS:
 
     def speak(
         self,
-        text: str,
+        text: str | Iterable[str],
         *,
         interaction_id: int | None = None,
         mic_stream: SingleAudioStream | None = None,
@@ -242,15 +279,18 @@ class ChirpTTS:
         cancel_event: threading.Event | None = None,
         barge_in_factory: Callable[[threading.Event, Callable[[], float]], Any] | None = None,
     ) -> TTSResult:
-        """Synthesize `text` via Chirp 3: HD, play over default speakers, and log cost_ledger."""
-        cleaned = text.strip()
-        if not cleaned:
-            used = self.repository.get_monthly_tts_chars()
+        """Synthesize `text` via Chirp 3: HD, play over default speakers, and log cost_ledger.
+
+        `text` may also be sentences that are still arriving; the first is spoken at once.
+        """
+        spoken = text.strip() if isinstance(text, str) else _SpokenSentences(text)
+        chars_before = self.repository.get_monthly_tts_chars()
+        if not spoken:
             return TTSResult(
                 voice_name=self.voice_name,
                 chars_used=0,
-                monthly_chars_used=used,
-                free_tier_remaining=max(0, self.free_tier_limit - used),
+                monthly_chars_used=chars_before,
+                free_tier_remaining=max(0, self.free_tier_limit - chars_before),
                 cost_usd=0.0,
                 cost_inr=0.0,
                 first_audio_ms=0.0,
@@ -258,18 +298,35 @@ class ChirpTTS:
                 interrupted=False,
             )
 
-        chars_used = len(cleaned)
-        chars_before = self.repository.get_monthly_tts_chars()
-        stream_usd, stream_inr = self.repository.calculate_tts_cost(
-            tts_chars=chars_used,
-            monthly_chars_used_before=chars_before,
-            fx_rate_inr=self.fx_rate_inr,
-            free_tier_limit=self.free_tier_limit,
-        )
-
         total_chars_logged = 0
         total_cost_usd = 0.0
         total_cost_inr = 0.0
+
+        def _charge(chars: int) -> None:
+            """Log one synthesis attempt, including failed ones that may still be billed."""
+            nonlocal total_chars_logged, total_cost_usd, total_cost_inr
+            cost_usd, cost_inr = self.repository.calculate_tts_cost(
+                tts_chars=chars,
+                monthly_chars_used_before=chars_before + total_chars_logged,
+                fx_rate_inr=self.fx_rate_inr,
+                free_tier_limit=self.free_tier_limit,
+            )
+            self.repository.log_cost(
+                service="cloud_tts",
+                model_or_voice=self.voice_name,
+                interaction_id=interaction_id,
+                tts_chars=chars,
+                cost_usd=cost_usd,
+                cost_inr=cost_inr,
+                fx_rate_inr=self.fx_rate_inr,
+            )
+            total_chars_logged += chars
+            total_cost_usd += cost_usd
+            total_cost_inr += cost_inr
+
+        def _chars_sent() -> int:
+            return len(spoken) if isinstance(spoken, str) else sum(map(len, spoken.sent))
+
         active_cancel = cancel_event if cancel_event is not None else threading.Event()
         current_tts_level = [0.0]
 
@@ -287,171 +344,61 @@ class ChirpTTS:
         if mic_stream is not None and barge_in_factory is None:
             mic_stream.mute_input()
 
+        streaming_options: dict[str, Any] = {}
+        if barge_in_factory is not None or cancel_event is not None:
+            streaming_options["cancel_event"] = active_cancel
+        unary_options = dict(streaming_options)
+        if barge_in_factory is not None:
+            streaming_options["on_tts_rms"] = _set_tts_rms
+        if unary_options:
+            unary_options["on_tts_rms"] = _set_tts_rms
+
         t0 = time.perf_counter()
         try:
             with monitor_cm:
                 try:
-                    if barge_in_factory is not None:
-                        first_audio_ms = self._play_streaming(
-                            cleaned,
-                            t0,
-                            on_level=on_level,
-                            cancel_event=active_cancel,
-                            on_tts_rms=_set_tts_rms,
-                        )
-                    elif cancel_event is not None:
-                        first_audio_ms = self._play_streaming(
-                            cleaned,
-                            t0,
-                            on_level=on_level,
-                            cancel_event=active_cancel,
-                        )
-                    else:
-                        first_audio_ms = self._play_streaming(cleaned, t0, on_level=on_level)
-                    self.repository.log_cost(
-                        service="cloud_tts",
-                        model_or_voice=self.voice_name,
-                        interaction_id=interaction_id,
-                        tts_chars=chars_used,
-                        cost_usd=stream_usd,
-                        cost_inr=stream_inr,
-                        fx_rate_inr=self.fx_rate_inr,
+                    first_audio_ms = self._play_streaming(
+                        spoken, t0, on_level=on_level, **streaming_options
                     )
-                    total_chars_logged += chars_used
-                    total_cost_usd += stream_usd
-                    total_cost_inr += stream_inr
-                except _StreamInterruptedError as stream_exc:
+                    _charge(_chars_sent())
+                except Exception as exc:
                     # Always log the streaming attempt before deciding on fallback so cost_ledger
                     # never under-reports potentially billed attempts.
-                    self.repository.log_cost(
-                        service="cloud_tts",
-                        model_or_voice=self.voice_name,
-                        interaction_id=interaction_id,
-                        tts_chars=chars_used,
-                        cost_usd=stream_usd,
-                        cost_inr=stream_inr,
-                        fx_rate_inr=self.fx_rate_inr,
-                    )
-                    total_chars_logged += chars_used
-                    total_cost_usd += stream_usd
-                    total_cost_inr += stream_inr
-
-                    if stream_exc.emitted_audio or active_cancel.is_set():
+                    _charge(_chars_sent())
+                    interrupted_stream = isinstance(exc, _StreamInterruptedError)
+                    original = exc.original if interrupted_stream else exc
+                    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                    if active_cancel.is_set() or (interrupted_stream and exc.emitted_audio):
                         logger.warning(
                             "Chirp 3 streaming_synthesize failed after audio started (%s); "
                             "skipping unary fallback to avoid double playback",
-                            stream_exc.original,
+                            original,
                         )
-                        first_audio_ms = stream_exc.first_audio_ms or (time.perf_counter() - t0) * 1000.0
-                    elif _is_timeout_error(stream_exc.original):
-                        raise TimeoutError(
-                            f"Text-to-Speech request timed out after "
-                            f"{getattr(self, 'timeout_s', DEFAULT_TTS_TIMEOUT_S):.0f}s."
-                        ) from stream_exc.original
+                        first_audio_ms = (
+                            exc.first_audio_ms if interrupted_stream else None
+                        ) or elapsed_ms
                     else:
+                        timeout_message = (
+                            "Text-to-Speech request timed out after "
+                            f"{getattr(self, 'timeout_s', DEFAULT_TTS_TIMEOUT_S):.0f}s."
+                        )
+                        if _is_timeout_error(original):
+                            raise TimeoutError(timeout_message) from original
                         logger.warning(
                             "Chirp 3 streaming_synthesize failed before first audio byte (%s); "
                             "falling back to synthesize_speech",
-                            stream_exc.original,
+                            original,
                         )
+                        whole = spoken if isinstance(spoken, str) else spoken.everything()
                         try:
-                            if barge_in_factory is not None or cancel_event is not None:
-                                first_audio_ms = self._play_unary_fallback(
-                                    cleaned,
-                                    t0,
-                                    on_level=on_level,
-                                    cancel_event=active_cancel,
-                                    on_tts_rms=_set_tts_rms,
-                                )
-                            else:
-                                first_audio_ms = self._play_unary_fallback(cleaned, t0, on_level=on_level)
+                            first_audio_ms = self._play_unary_fallback(
+                                whole, t0, on_level=on_level, **unary_options
+                            )
                         except Exception as fb_exc:
                             if _is_timeout_error(fb_exc):
-                                raise TimeoutError(
-                                    f"Text-to-Speech request timed out after "
-                                    f"{getattr(self, 'timeout_s', DEFAULT_TTS_TIMEOUT_S):.0f}s."
-                                ) from fb_exc
+                                raise TimeoutError(timeout_message) from fb_exc
                             raise
-                        fb_usd, fb_inr = self.repository.calculate_tts_cost(
-                            tts_chars=chars_used,
-                            monthly_chars_used_before=chars_before + total_chars_logged,
-                            fx_rate_inr=self.fx_rate_inr,
-                            free_tier_limit=self.free_tier_limit,
-                        )
-                        self.repository.log_cost(
-                            service="cloud_tts",
-                            model_or_voice=self.voice_name,
-                            interaction_id=interaction_id,
-                            tts_chars=chars_used,
-                            cost_usd=fb_usd,
-                            cost_inr=fb_inr,
-                            fx_rate_inr=self.fx_rate_inr,
-                        )
-                        total_chars_logged += chars_used
-                        total_cost_usd += fb_usd
-                        total_cost_inr += fb_inr
-                except Exception as stream_exc:
-                    if active_cancel.is_set():
-                        self.repository.log_cost(
-                            service="cloud_tts",
-                            model_or_voice=self.voice_name,
-                            interaction_id=interaction_id,
-                            tts_chars=chars_used,
-                            cost_usd=stream_usd,
-                            cost_inr=stream_inr,
-                            fx_rate_inr=self.fx_rate_inr,
-                        )
-                        total_chars_logged += chars_used
-                        total_cost_usd += stream_usd
-                        total_cost_inr += stream_inr
-                        first_audio_ms = (time.perf_counter() - t0) * 1000.0
-                    else:
-                        logger.warning(
-                            "Chirp 3 streaming_synthesize failed before first audio byte (%s); "
-                            "falling back to synthesize_speech",
-                            stream_exc,
-                        )
-                        self.repository.log_cost(
-                            service="cloud_tts",
-                            model_or_voice=self.voice_name,
-                            interaction_id=interaction_id,
-                            tts_chars=chars_used,
-                            cost_usd=stream_usd,
-                            cost_inr=stream_inr,
-                            fx_rate_inr=self.fx_rate_inr,
-                        )
-                        total_chars_logged += chars_used
-                        total_cost_usd += stream_usd
-                        total_cost_inr += stream_inr
-
-                        if barge_in_factory is not None or cancel_event is not None:
-                            first_audio_ms = self._play_unary_fallback(
-                                cleaned,
-                                t0,
-                                on_level=on_level,
-                                cancel_event=active_cancel,
-                                on_tts_rms=_set_tts_rms,
-                            )
-                        else:
-                            first_audio_ms = self._play_unary_fallback(cleaned, t0, on_level=on_level)
-                        fb_usd, fb_inr = self.repository.calculate_tts_cost(
-                            tts_chars=chars_used,
-                            monthly_chars_used_before=chars_before + total_chars_logged,
-                            fx_rate_inr=self.fx_rate_inr,
-                            free_tier_limit=self.free_tier_limit,
-                        )
-                        self.repository.log_cost(
-                            service="cloud_tts",
-                            model_or_voice=self.voice_name,
-                            interaction_id=interaction_id,
-                            tts_chars=chars_used,
-                            cost_usd=fb_usd,
-                            cost_inr=fb_inr,
-                            fx_rate_inr=self.fx_rate_inr,
-                        )
-                        total_chars_logged += chars_used
-                        total_cost_usd += fb_usd
-                        total_cost_inr += fb_inr
+                        _charge(len(whole))
         finally:
             if mic_stream is not None:
                 # Allow Bluetooth/speaker room tail to decay before re-enabling mic capture

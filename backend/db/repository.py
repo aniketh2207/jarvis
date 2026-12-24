@@ -632,6 +632,32 @@ class JarvisRepository:
             "total_cost_inr": round(float(ledger_row["total_cost_inr"]), 6),
         }
 
+    def get_reply_times(self, limit: int = 100) -> dict[str, dict[str, Any]]:
+        """Return typical (p50) and slow (p95) milliseconds until Jarvis's first word.
+
+        Counted from when the user's words were captured, over the latest spoken replies.
+        """
+        times: dict[str, dict[str, Any]] = {}
+        for name, route in (("local", "local_fast_path"), ("model", "vertex_ai")):
+            rows = self._read(
+                """
+                SELECT latency_ms FROM interactions
+                WHERE route = ? AND status IN ('ok', 'needs_confirmation') AND latency_ms > 0
+                  AND raw_transcript NOT IN ('[wake-only]', '[timer]')
+                ORDER BY id DESC LIMIT ?
+                """,
+                (route, limit),
+            )
+            ordered = sorted(float(row["latency_ms"]) for row in rows)
+            count = len(ordered)
+            times[name] = {
+                "count": count,
+                # Nearest rank: the smallest value that covers the given share of replies
+                "p50_ms": round(ordered[(count * 50 + 99) // 100 - 1]) if count else None,
+                "p95_ms": round(ordered[(count * 95 + 99) // 100 - 1]) if count else None,
+            }
+        return times
+
     def get_monthly_summary(
         self,
         year_month: str | None = None,

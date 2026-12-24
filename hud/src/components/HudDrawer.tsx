@@ -20,6 +20,13 @@ export interface DrawerTelemetry {
   chirp_remaining: number;
   chirp_limit: number;
   total_commands: number;
+  reply_times?: { local: ReplyTimes; model: ReplyTimes };
+}
+
+interface ReplyTimes {
+  count: number;
+  p50_ms: number | null;
+  p95_ms: number | null;
 }
 
 export interface DrawerRecentItem {
@@ -125,6 +132,11 @@ function actionLabel(item: DrawerActionItem): string {
 
 function formatTime(timestamp: string): string {
   return new Date(timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function formatReplyTimes(times: ReplyTimes | undefined): string {
+  if (!times || times.p50_ms === null || times.p95_ms === null) return "--";
+  return `${(times.p50_ms / 1000).toFixed(1)} s / ${(times.p95_ms / 1000).toFixed(1)} s`;
 }
 
 function formatPct(value: number | null | undefined): string {
@@ -284,6 +296,14 @@ export function HudDrawer({
             <span className="setting-val">
               {telemetry ? telemetry.chirp_remaining.toLocaleString() : "--"}
             </span>
+          </div>
+          <div className="setting-row" title="Half of replies start within the first time, 95% within the second">
+            <span className="setting-lbl">Local reply p50 / p95</span>
+            <span className="setting-val">{formatReplyTimes(telemetry?.reply_times?.local)}</span>
+          </div>
+          <div className="setting-row" title="Half of replies start within the first time, 95% within the second">
+            <span className="setting-lbl">AI reply p50 / p95</span>
+            <span className="setting-val">{formatReplyTimes(telemetry?.reply_times?.model)}</span>
           </div>
           <div className="setting-lbl setting-heading">Recent actions</div>
           {actions.length === 0 && <div className="r-line">None yet</div>}

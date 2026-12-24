@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 import google.auth
 from google import genai
@@ -14,6 +16,7 @@ from google.genai import types
 from google.genai.errors import ClientError
 
 from backend.brain.circuit_breaker import DailyCircuitBreaker
+from backend.brain.streaming import SentenceSplitter
 from backend.config import DEFAULT_USD_TO_INR, DEFAULT_VERTEX_MODEL
 from backend.db.repository import JarvisRepository
 
@@ -30,6 +33,7 @@ _TOOL_STATUS_SEVERITY: dict[str, int] = {
 }
 MAX_TOOL_ROUNDS = 4
 DEFAULT_VERTEX_TIMEOUT_S = 20.0
+CONNECTION_KEPT_S = 200.0  # Reconnecting costs about 0.25 s; the library default is 5 s
 
 
 def _is_timeout_error(exc: Exception) -> bool:
@@ -39,6 +43,32 @@ def _is_timeout_error(exc: Exception) -> bool:
     if "timeout" in name or "deadline" in name:
         return True
     return False
+
+
+def _keep_connection_open() -> dict[str, Any]:
+    """Return connection settings for whichever web library google-genai was installed with."""
+    try:
+        import httpx2 as http_library
+    except ImportError:
+        import httpx as http_library
+    return {"limits": http_library.Limits(keepalive_expiry=CONNECTION_KEPT_S)}
+
+
+def _read_stream(chunks: Iterable[Any], on_sentence: Callable[[str], None]) -> Any:
+    """Pass on each finished sentence, then return the whole reply like a normal response."""
+    splitter = SentenceSplitter()
+    text = ""
+    usage: Any = None
+    for chunk in chunks:
+        piece = getattr(chunk, "text", None) or ""
+        text += piece
+        usage = getattr(chunk, "usage_metadata", None) or usage  # Totals so far, not per piece
+        for sentence in splitter.feed(piece):
+            on_sentence(sentence)
+    for sentence in splitter.flush():
+        on_sentence(sentence)
+    return SimpleNamespace(text=text, usage_metadata=usage, function_calls=[], candidates=[])
+
 
 JARVIS_BASE_INSTRUCTION = (
     "You are J.A.R.V.I.S., Tony Stark's dry-witted British butler AI. "
@@ -229,6 +259,8 @@ class VertexBrainClient:
         self.memory = memory if memory is not None else ConversationMemory()
         self.timeout_s = max(1.0, float(timeout_s))
         self._use_low_fallback = False
+        self._last_contact: float | None = None
+        self._connecting = threading.Lock()
 
         if client is not None:
             self._client = client
@@ -248,8 +280,33 @@ class VertexBrainClient:
                 project=resolved_project,
                 location=location,
                 credentials=credentials,
-                http_options=types.HttpOptions(timeout=int(self.timeout_s * 1000)),
+                http_options=types.HttpOptions(
+                    timeout=int(self.timeout_s * 1000),
+                    client_args=_keep_connection_open(),
+                ),
             )
+
+    def connect_early(self) -> None:
+        """Open the connection in the background, so the next question does not wait for it.
+
+        Asks only for the model's description, which is free and holds nothing from the user.
+        """
+        recent = self._last_contact is not None and (
+            time.monotonic() - self._last_contact < CONNECTION_KEPT_S * 0.9
+        )
+        if recent or not self._connecting.acquire(blocking=False):
+            return
+
+        def _connect() -> None:
+            try:
+                self._client.models.get(model=self.model)
+                self._last_contact = time.monotonic()
+            except Exception as exc:
+                logger.debug("Early connection skipped: %s", exc)
+            finally:
+                self._connecting.release()
+
+        threading.Thread(target=_connect, name="jarvis-connect", daemon=True).start()
 
     def record_exchange(self, user_text: str, assistant_text: str) -> None:
         """Record a plain-text user/assistant turn (e.g., from Fast-Path) in RAM memory."""
@@ -285,6 +342,7 @@ class VertexBrainClient:
         *,
         include_tools: bool = True,
         tools: list[Any] | None = None,
+        on_sentence: Callable[[str], None] | None = None,
     ) -> Any:
         active_tools: list[Any] | None = None
         if include_tools:
@@ -304,45 +362,29 @@ class VertexBrainClient:
                 kwargs["tools"] = active_tools
             return types.GenerateContentConfig(**kwargs)
 
-        if self._use_low_fallback:
-            try:
-                return self._client.models.generate_content(
-                    model=self.model,
-                    contents=contents,
-                    config=_build_config(types.ThinkingLevel.LOW, 512),
-                )
-            except Exception as exc:
-                if _is_timeout_error(exc):
-                    raise TimeoutError(
-                        f"Vertex AI request timed out after {self.timeout_s:.0f}s."
-                    ) from exc
-                raise
+        def _request(level: types.ThinkingLevel, max_tokens: int) -> Any:
+            request = {
+                "model": self.model,
+                "contents": contents,
+                "config": _build_config(level, max_tokens),
+            }
+            if on_sentence is None:
+                return self._client.models.generate_content(**request)
+            return _read_stream(self._client.models.generate_content_stream(**request), on_sentence)
+
         try:
-            return self._client.models.generate_content(
-                model=self.model,
-                contents=contents,
-                config=_build_config(types.ThinkingLevel.MINIMAL, 256),
-            )
-        except ClientError as exc:
-            if "thinking_level MINIMAL is not supported" not in str(exc):
-                raise
-            logger.warning(
-                "Model %s does not support thinking_level=MINIMAL; switching session to LOW",
-                self.model,
-            )
-            self._use_low_fallback = True
-            try:
-                return self._client.models.generate_content(
-                    model=self.model,
-                    contents=contents,
-                    config=_build_config(types.ThinkingLevel.LOW, 512),
-                )
-            except Exception as fb_exc:
-                if _is_timeout_error(fb_exc):
-                    raise TimeoutError(
-                        f"Vertex AI request timed out after {self.timeout_s:.0f}s."
-                    ) from fb_exc
-                raise
+            if not self._use_low_fallback:
+                try:
+                    return _request(types.ThinkingLevel.MINIMAL, 256)
+                except ClientError as exc:
+                    if "thinking_level MINIMAL is not supported" not in str(exc):
+                        raise
+                    logger.warning(
+                        "Model %s does not support thinking_level=MINIMAL; switching session to LOW",
+                        self.model,
+                    )
+                    self._use_low_fallback = True
+            return _request(types.ThinkingLevel.LOW, 512)
         except Exception as exc:
             if _is_timeout_error(exc):
                 raise TimeoutError(
@@ -357,11 +399,15 @@ class VertexBrainClient:
         interaction_id: int | None = None,
         include_salutation: bool = True,
         private_context: str | None = None,
+        on_sentence: Callable[[str], None] | None = None,
     ) -> BrainResponse:
         """Send a transcript to Vertex AI with thinking_level=minimal and execute any tool calls.
 
         `private_context` (the user's notes) is sent for this call only: without tools, and
         without the exchange being kept in conversation memory.
+
+        `on_sentence` receives each sentence as it is written. It is used only without tools:
+        with them, early words could claim an action that then fails or needs a yes.
         """
         cleaned = transcript.strip()
         if not cleaned:
@@ -452,6 +498,7 @@ class VertexBrainClient:
                 system_prompt,
                 include_tools=active_tools is not None,
                 tools=active_tools,
+                on_sentence=on_sentence if active_tools is None else None,
             )
             _record_usage(response)
 
@@ -502,6 +549,7 @@ class VertexBrainClient:
             response = self._call_model(contents, system_prompt, include_tools=False)
             _record_usage(response)
 
+        self._last_contact = time.monotonic()
         aggregated_error = "; ".join(error_messages) if error_messages else None
         latency_ms = (time.perf_counter() - t0) * 1000.0
         reply_text = (getattr(response, "text", None) or "").strip()

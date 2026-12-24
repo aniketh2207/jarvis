@@ -151,6 +151,7 @@ def collect_live_telemetry(
         "chirp_remaining": summary["chirp_free_tier_remaining"],
         "chirp_limit": summary["chirp_free_tier_limit"],
         "total_commands": summary["total_interactions"],
+        "reply_times": repository.get_reply_times(),
         "timestamp": _utc_now_iso(),
     }
 

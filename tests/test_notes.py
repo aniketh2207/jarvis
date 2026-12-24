@@ -46,6 +46,9 @@ class _Jarvis:
                     text="Summary with Zebra, sir.", function_calls=[], candidates=[], usage_metadata=None
                 )
 
+            def generate_content_stream(self, **request: Any) -> Any:
+                yield self.generate_content(**request)
+
         self.brain = VertexBrainClient(
             repository=self.repo,
             circuit_breaker=DailyCircuitBreaker(self.repo, daily_cap=20),
@@ -54,8 +57,8 @@ class _Jarvis:
         )
 
     def say(self, transcript: str) -> str:
-        def speak(text: str, **_kw: Any) -> Any:
-            self.spoken.append(text)
+        def speak(text: Any, **_kw: Any) -> Any:
+            self.spoken.append(text if isinstance(text, str) else " ".join(text))
             return SimpleNamespace(
                 chars_used=1, free_tier_remaining=1, cost_inr=0.0, first_audio_ms=1.0
             )

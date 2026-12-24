@@ -39,6 +39,7 @@ class _Jarvis:
     """The real routing code with the AI, speech and every action replaced by recordings."""
 
     free_tier_limit = 1_000_000
+    timeout_s = 5.0
 
     def __init__(self, folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.repo = JarvisRepository(folder / "jarvis.db")
