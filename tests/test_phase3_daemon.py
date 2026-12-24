@@ -166,3 +166,31 @@ def test_recent_endpoint_clamps_limit_1_to_50(tmp_path: Path, monkeypatch: pytes
         assert len(client.get("/recent?limit=0").json()) == 1
         assert len(client.get("/recent?limit=10").json()) == 10
         assert len(client.get("/recent?limit=200").json()) == 50
+
+
+def test_hud_gets_the_newest_notes_and_open_todos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_file = tmp_path / "jarvis_hud.db"
+    monkeypatch.setenv("DB_PATH", str(db_file))
+    settings = load_settings(env_path=tmp_path / "nonexistent.env")
+    repo = JarvisRepository(db_file)
+    for number in range(1, 8):
+        repo.add_note("note", f"note {number}")
+    repo.add_note("todo", "buy milk")
+    repo.add_note("todo", "call the bank")
+    repo.complete_note(repo.list_notes("todo")[0]["id"])
+    broadcaster = HudEventBroadcaster()
+    app = create_daemon_app(broadcaster=broadcaster, repository=repo, settings=settings)
+
+    with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+        ws.receive_json()  # state
+        ws.receive_json()  # telemetry
+        recent = ws.receive_json()
+        assert [n["text"] for n in recent["notes"]] == [f"note {n}" for n in (7, 6, 5, 4, 3)]
+        assert [set(n) for n in recent["todos"]] == [{"id", "text"}]
+        assert recent["todos"][0]["text"] == "call the bank"
+
+        # Every reply sends them again, so a change by voice shows up at once
+        repo.complete_note(recent["todos"][0]["id"])
+        broadcaster.emit_toast(status="ok", title="notes", message="Done, sir.")
+        assert ws.receive_json()["type"] == "toast"
+        assert ws.receive_json()["todos"] == []

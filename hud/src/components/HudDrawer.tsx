@@ -25,7 +25,7 @@ export interface DrawerTelemetry {
   reply_times?: { local: ReplyTimes; model: ReplyTimes };
 }
 
-interface ReplyTimes {
+export interface ReplyTimes {
   count: number;
   p50_ms: number | null;
   p95_ms: number | null;
@@ -56,7 +56,7 @@ interface AlertItem {
   label: string;
 }
 
-function buildAlerts(telemetry: DrawerTelemetry | null): AlertItem[] {
+export function buildAlerts(telemetry: DrawerTelemetry | null): AlertItem[] {
   if (!telemetry) return [];
   const alerts: AlertItem[] = [];
   if (telemetry.disk_free_gb < 20) {
@@ -110,7 +110,7 @@ function buildAlerts(telemetry: DrawerTelemetry | null): AlertItem[] {
   return alerts;
 }
 
-function statusMeta(status: string): { text: string; icon: string; tone: "ok" | "warning" | "error" } {
+export function statusMeta(status: string): { text: string; icon: string; tone: "ok" | "warning" | "error" } {
   switch (status) {
     case "error":
       return { text: "Failed", icon: "✕", tone: "error" };
@@ -128,7 +128,7 @@ export function routeLabel(route: string): string {
 }
 
 export function formatLatency(ms: number): string {
-  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+  return ms < 1000 ? `${Math.round(ms)} ms` : formatSeconds(ms);
 }
 
 function actionLabel(item: DrawerActionItem): string {
@@ -140,12 +140,16 @@ function formatTime(timestamp: string): string {
   return new Date(timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-function formatReplyTimes(times: ReplyTimes | undefined): string {
-  if (!times || times.p50_ms === null || times.p95_ms === null) return "--";
-  return `${(times.p50_ms / 1000).toFixed(1)} s / ${(times.p95_ms / 1000).toFixed(1)} s`;
+export function formatSeconds(ms: number): string {
+  return `${(ms / 1000).toFixed(1)} s`;
 }
 
-function formatPct(value: number | null | undefined): string {
+function formatReplyTimes(times: ReplyTimes | undefined): string {
+  if (!times || times.p50_ms === null || times.p95_ms === null) return "--";
+  return `${formatSeconds(times.p50_ms)} / ${formatSeconds(times.p95_ms)}`;
+}
+
+export function formatPct(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "--";
   return `${Math.round(value)}%`;
 }

@@ -1,9 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
+import {
+  ActivityPanel,
+  NotesPanel,
+  SpeedPanel,
+  SystemPanel,
+  TimersPanel,
+  UsagePanel,
+} from "./components/FullPanels";
 import { JarvisCore, OrbState } from "./components/JarvisCore";
 import { ReplyBox } from "./components/ReplyBox";
 import { useNow } from "./components/TimerPill";
-import { useJarvisSocket } from "./useJarvisSocket";
+import { RECENT_URL, useJarvisSocket } from "./useJarvisSocket";
 
 const STATE_TEXT: Record<OrbState, string> = {
   idle: "Standing by, sir",
@@ -18,12 +26,18 @@ const closeFullScreen = () => {
 };
 
 /** The largest core that leaves room for the panels beside it and the reply below it. */
-const coreSize = () =>
-  Math.round(Math.max(180, Math.min(window.innerHeight * 0.52, window.innerWidth * 0.4)));
+const coreSize = () => {
+  const height = window.innerHeight;
+  const em = Math.min(22, Math.max(12, height * 0.015)); // The font size of .full-screen
+  const room = height - 24.5 * em; // Header, state, cloud warning and a five-line reply
+  return Math.round(Math.max(160, Math.min(height * 0.52, window.innerWidth * 0.4, room)));
+};
 
 export default function FullScreen() {
   const jarvis = useJarvisSocket();
   const { connected, lastReply, privateLabel } = jarvis;
+  // Old numbers would look live, so they go blank while the daemon is away
+  const telemetry = connected ? jarvis.telemetry : null;
   const now = useNow(true);
   const [size, setSize] = useState(coreSize);
 
@@ -54,6 +68,12 @@ export default function FullScreen() {
       </header>
 
       <main className="full-body">
+        <div className="full-side">
+          <SystemPanel telemetry={telemetry} />
+          <TimersPanel timers={jarvis.timers} now={now} onDismiss={() => jarvis.send("dismiss_timers")} />
+          <NotesPanel notes={jarvis.notes} todos={jarvis.todos} />
+        </div>
+
         <div className="full-center">
           <JarvisCore
             state={jarvis.state}
@@ -72,6 +92,12 @@ export default function FullScreen() {
             {connected ? STATE_TEXT[jarvis.state] : "Jarvis is offline"}
           </div>
           {lastReply && <ReplyBox reply={lastReply} />}
+        </div>
+
+        <div className="full-side">
+          <ActivityPanel latest={jarvis.recent} url={RECENT_URL} />
+          <UsagePanel telemetry={telemetry} />
+          <SpeedPanel telemetry={telemetry} />
         </div>
       </main>
     </div>

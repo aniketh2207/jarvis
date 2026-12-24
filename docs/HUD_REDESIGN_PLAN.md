@@ -92,7 +92,7 @@ Why the panel looks vague today: the background is 20% see-through, the cut corn
 
 **Done when:** opening and closing 20 times leaves the HUD in the same place and size with clicks still passing through, Alt+Tab and Alt+F4 behave, and a capture taken in full screen does not contain Jarvis.
 
-**Result:**
+**Result:** Built on 2026-12-24 on branch `feat/hud-full-screen`. "Full screen" in the panel opens it; Esc, the Close button or Alt+F4 closes it. The HUD's background loop hides the HUD only while full screen is in front, by asking Windows which window that is. The first version used focus events, which sometimes arrived in the wrong order and left the HUD on top. The yes/no card stays until the next reply, because every way a question can end sends one. Checked in the desktop program with simulated input: 50 rounds of Esc and 10 like Alt+F4 with the HUD unchanged afterwards, switching to another window and back, and captures of the screen and the active window without Jarvis in them. Not verified: a second monitor, and by voice.
 
 ## H4. Full-screen panels
 > Fill the full-screen mode with panels, using data Jarvis already has, plus notes.
@@ -115,7 +115,7 @@ Why the panel looks vague today: the background is 20% see-through, the cut corn
 
 **Done when:** every panel shows live data, nothing overlaps at those sizes, and the new tests pass.
 
-**Result:**
+**Result:** Built on 2026-12-24 on branch `feat/hud-full-screen` (`hud/src/components/FullPanels.tsx`). Six panels: system with alerts, timers, notes and to-dos, activity, AI usage and reply speed. `backend/daemon.py` now sends the five newest notes and open to-dos to the HUD on this PC. A finished timer can be dismissed here too. Nothing overlaps or runs off the screen at 1366x768 (100%, 125%, 150%), 1920x1080 (100%, 150%) and 2560x1440 (100%, 150%) with a five-line reply; on the smallest, timers and notes scroll. CPU with full screen open: 27% of one core on standby, 40% while thinking. Tests: 474 passed, 1 skipped, plus the HUD window test; desktop program rebuilt. Not verified: with real notes, and by voice.
 
 ---
 

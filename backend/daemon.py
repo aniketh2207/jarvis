@@ -25,6 +25,7 @@ from backend.system_tools.timers import timer_snapshot
 logger = logging.getLogger(__name__)
 
 RECENT_ACTIONS_LIMIT = 5
+HUD_NOTES_LIMIT = 5
 
 HudState = Literal["idle", "listening", "thinking", "speaking", "error"]
 HUD_STATES = frozenset({"idle", "listening", "thinking", "speaking", "error"})
@@ -398,10 +399,17 @@ def create_daemon_app(
     )
 
 
+    def hud_notes(kind: str) -> list[dict[str, Any]]:
+        """Return the newest notes or open to-dos. They go only to the HUD on this PC."""
+        rows = repository.list_notes(kind, newest_first=True, limit=HUD_NOTES_LIMIT)
+        return [{"id": row["id"], "text": row["text"]} for row in rows]
+
     def recent_extras() -> dict[str, Any]:
         return {
             "actions": repository.list_recent_tool_calls(limit=RECENT_ACTIONS_LIMIT),
             "timers": timer_snapshot(repository),
+            "notes": hud_notes("note"),
+            "todos": hud_notes("todo"),
         }
 
     broadcaster.set_extras_provider(recent_extras)

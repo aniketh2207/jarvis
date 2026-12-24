@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { NoteItem } from "./components/FullPanels";
 import {
   DrawerActionItem,
   DrawerRecentItem,
@@ -33,9 +34,13 @@ type JarvisEvent =
       items: DrawerRecentItem[];
       actions?: DrawerActionItem[];
       timers?: TimerItem[];
+      notes?: NoteItem[];
+      todos?: NoteItem[];
     };
 
 const WS_URL = import.meta.env.VITE_JARVIS_WS_URL ?? "ws://127.0.0.1:8765/ws";
+/** The same daemon over HTTP, for the longer list of recent commands. */
+export const RECENT_URL = WS_URL.replace(/^ws/, "http").replace(/\/ws$/, "/recent");
 
 const PRIVATE_USE_LABELS: Record<Exclude<PrivateUse, "">, string> = {
   screen: "Screen > cloud",
@@ -54,6 +59,8 @@ export function useJarvisSocket() {
   const [recent, setRecent] = useState<DrawerRecentItem[]>([]);
   const [actions, setActions] = useState<DrawerActionItem[]>([]);
   const [timers, setTimers] = useState<TimerItem[]>([]);
+  const [notes, setNotes] = useState<NoteItem[]>([]);
+  const [todos, setTodos] = useState<NoteItem[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -94,6 +101,8 @@ export function useJarvisSocket() {
             setRecent(payload.items);
             setActions(payload.actions ?? []);
             setTimers(payload.timers ?? []);
+            setNotes(payload.notes ?? []);
+            setTodos(payload.todos ?? []);
           } else if (payload.type === "toast") {
             showToast(payload);
             setLastReply(payload);
@@ -155,6 +164,8 @@ export function useJarvisSocket() {
     recent,
     actions,
     timers,
+    notes,
+    todos,
     send,
   };
 }
