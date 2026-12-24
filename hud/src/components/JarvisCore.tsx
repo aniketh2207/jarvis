@@ -343,7 +343,7 @@ export function JarvisCore({
   gauges: CoreGauges | null;
   logicalSize?: number;
   onEngageVoice: () => void;
-  onStartDrag: () => void;
+  onStartDrag?: () => void; // Without it the core stays where it is
   onResizeDelta?: (delta: number) => void;
   onTogglePanel?: () => void;
 }) {
@@ -441,7 +441,7 @@ export function JarvisCore({
 
     const onMove = (ev: PointerEvent) => {
       const origin = dragOriginRef.current;
-      if (!origin || origin.dragged) return;
+      if (!origin || origin.dragged || !onStartDrag) return;
       const dx = ev.screenX - origin.x;
       const dy = ev.screenY - origin.y;
       if (dx * dx + dy * dy >= 25) {
@@ -483,6 +483,8 @@ export function JarvisCore({
     }
   };
 
+  const hint = connected ? "Click to speak" : "Jarvis is offline";
+
   return (
     <canvas
       ref={canvasRef}
@@ -498,9 +500,9 @@ export function JarvisCore({
         onTogglePanel?.();
       }}
       title={
-        connected
-          ? "Click to speak • Right-click for details • Drag to move • Ctrl+Scroll to resize"
-          : "Jarvis is offline • Right-click for details • Drag to move • Ctrl+Scroll to resize"
+        onStartDrag
+          ? `${hint} • Right-click for details • Drag to move • Ctrl+Scroll to resize`
+          : hint
       }
     />
   );

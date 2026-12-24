@@ -174,6 +174,7 @@ export function HudDrawer({
   settingsOpen,
   onToggleSettings,
   onClose,
+  onFullScreen,
   sizePercent,
   onResetSize,
   onResetPosition,
@@ -188,6 +189,7 @@ export function HudDrawer({
   settingsOpen: boolean;
   onToggleSettings: () => void;
   onClose: () => void;
+  onFullScreen: () => void;
   sizePercent: number;
   onResetSize: () => void;
   onResetPosition: () => void;
@@ -209,6 +211,9 @@ export function HudDrawer({
       <div className="holo-panel drawer-panel">
         <div className="drawer-head">
           <span className="drawer-title">Jarvis</span>
+          <button type="button" className="panel-btn" onClick={onFullScreen}>
+            Full screen
+          </button>
           <button
             type="button"
             className={`panel-btn ${settingsOpen ? "active" : ""}`}

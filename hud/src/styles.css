@@ -445,6 +445,82 @@ body,
   margin-top: 5px;
 }
 
+/* Full-screen window. Sizes are in em so everything grows with the screen height */
+.full-screen {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  padding: 1em 1.4em;
+  gap: 1em;
+  font-size: clamp(12px, 1.5vh, 22px);
+  color: var(--text);
+  background: #05080c;
+}
+
+.full-head {
+  display: flex;
+  align-items: center;
+  gap: 1em;
+  padding-bottom: 0.7em;
+  border-bottom: 1px solid var(--divider);
+}
+
+.full-name {
+  font-size: 1.3em;
+  font-weight: 600;
+  color: var(--cyan);
+}
+
+.full-clock {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 1.2em;
+}
+
+.full-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  justify-content: center;
+}
+
+.full-center {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.7em;
+}
+
+.full-screen .jarvis-core-canvas {
+  cursor: pointer;
+}
+
+.full-state {
+  font-size: 1.35em;
+  font-weight: 600;
+}
+
+.full-screen .panel-title,
+.full-screen .private-label {
+  font-size: 1em;
+}
+
+.full-screen .panel-btn,
+.full-screen .reply-details {
+  font-size: max(11px, 0.92em);
+}
+
+.full-screen .reply-frame {
+  max-width: min(100%, 34em);
+}
+
+.full-screen .reply-text {
+  font-size: 1.1em;
+}
+
 @keyframes holoFade {
   from {
     opacity: 0;

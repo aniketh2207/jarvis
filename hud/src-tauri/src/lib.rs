@@ -1,10 +1,14 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{LogicalSize, Manager, PhysicalPosition, State};
+use tauri::window::Color;
+use tauri::{
+    LogicalSize, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
 
+const FULL_SCREEN_LABEL: &str = "full";
 const BASE_HUD_WIDTH: f64 = 820.0;
 const BASE_HUD_HEIGHT: f64 = 540.0;
 const MIN_HUD_SCALE: f64 = 0.50;
@@ -51,6 +55,9 @@ struct HudSharedState {
     scale_file: PathBuf,
     #[cfg(windows)]
     hwnd: Arc<Mutex<Option<isize>>>,
+    /// The full-screen window, or 0 when it is closed
+    #[cfg(windows)]
+    full_hwnd: Arc<AtomicIsize>,
 }
 
 fn clamp_hud_scale(scale: f64) -> f64 {
@@ -194,6 +201,79 @@ fn set_hud_scale(
     clamped
 }
 
+/// Keeps a window out of screen captures, so a question about the screen never sends it.
+#[cfg(windows)]
+fn exclude_from_capture(window: &tauri::WebviewWindow) -> Result<(), String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+    };
+
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+    if unsafe { SetWindowDisplayAffinity(hwnd.0 as _, WDA_EXCLUDEFROMCAPTURE) } == 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok(())
+}
+
+/// Opens full screen on the monitor the HUD is on. Must stay async: creating a window in a normal
+/// command can freeze the app on Windows.
+#[tauri::command]
+async fn open_full_screen(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(FULL_SCREEN_LABEL) {
+        return window.set_focus().map_err(|e| e.to_string());
+    }
+    let monitor = app
+        .get_webview_window("main")
+        .and_then(|hud| hud.current_monitor().ok().flatten());
+
+    let window = WebviewWindowBuilder::new(
+        &app,
+        FULL_SCREEN_LABEL,
+        WebviewUrl::App("index.html?full".into()),
+    )
+    .title("Jarvis full screen")
+    .decorations(false)
+    .background_color(Color(5, 8, 12, 255))
+    .visible(false)
+    .build()
+    .map_err(|e| e.to_string())?;
+
+    let prepared = (|| {
+        #[cfg(windows)]
+        exclude_from_capture(&window)?;
+        if let Some(monitor) = monitor {
+            window.set_position(*monitor.position()).map_err(|e| e.to_string())?;
+        }
+        window.set_fullscreen(true).map_err(|e| e.to_string())
+    })();
+    if let Err(error) = prepared {
+        let _ = window.destroy();
+        return Err(error);
+    }
+
+    // From here on the HUD's own loop hides the HUD while this window is in front
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        let full_hwnd = Arc::clone(&app.state::<HudSharedState>().full_hwnd);
+        full_hwnd.store(hwnd.0 as isize, Ordering::SeqCst);
+        window.on_window_event(move |event| {
+            if matches!(event, WindowEvent::Destroyed) {
+                full_hwnd.store(0, Ordering::SeqCst);
+            }
+        });
+    }
+    window.show().map_err(|e| e.to_string())?;
+    window.set_focus().map_err(|e| e.to_string())
+}
+
+/// Async, so the window is not destroyed while it is still handling its own message.
+#[tauri::command]
+async fn close_full_screen(app: tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window(FULL_SCREEN_LABEL) {
+        let _ = window.close();
+    }
+}
+
 /// Closes the HUD only; the Jarvis daemon keeps running.
 #[tauri::command]
 fn close_hud(app: tauri::AppHandle) {
@@ -317,9 +397,10 @@ fn configure_windows_hud(window: &tauri::WebviewWindow, shared: &HudSharedState)
     use std::time::Duration;
     use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetSystemMetrics, GetWindowLongW, GetWindowRect, SetWindowLongW,
-        SystemParametersInfoW, GWL_EXSTYLE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect,
+        SetWindowLongW, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, SM_CXVIRTUALSCREEN,
+        SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SW_HIDE,
+        SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
     let initial_scale = shared.hud_scale.lock().map(|g| *g).unwrap_or(1.0);
@@ -391,10 +472,26 @@ fn configure_windows_hud(window: &tauri::WebviewWindow, shared: &HudSharedState)
         let regions_ref = Arc::clone(&shared.regions);
         let dragging_ref = Arc::clone(&shared.is_dragging);
         let scale_ref = Arc::clone(&shared.hud_scale);
+        let full_ref = Arc::clone(&shared.full_hwnd);
         thread::spawn(move || {
             let mut ignoring_cursor = true;
+            let mut stepped_aside = false;
             loop {
                 thread::sleep(Duration::from_millis(24));
+
+                // The HUD steps aside only while full screen is in front, so the red cloud warning
+                // can always be seen. Asking Windows each time is safer than focus events, which
+                // can arrive in the wrong order.
+                let full = full_ref.load(Ordering::SeqCst);
+                let step_aside = full != 0 && unsafe { GetForegroundWindow() } as isize == full;
+                if step_aside != stepped_aside {
+                    // Never takes the keyboard focus
+                    unsafe { ShowWindow(hwnd as _, if step_aside { SW_HIDE } else { SW_SHOWNOACTIVATE }) };
+                    stepped_aside = step_aside;
+                }
+                if stepped_aside {
+                    continue;
+                }
 
                 // Never flip click-through on while the user is dragging the hologram
                 if dragging_ref.load(Ordering::SeqCst) {
@@ -489,6 +586,8 @@ pub fn run() {
                 scale_file,
                 #[cfg(windows)]
                 hwnd: Arc::new(Mutex::new(None)),
+                #[cfg(windows)]
+                full_hwnd: Arc::new(AtomicIsize::new(0)),
             };
             app.manage(shared);
 
@@ -506,6 +605,8 @@ pub fn run() {
             start_hud_drag,
             reset_hud_position,
             close_hud,
+            open_full_screen,
+            close_full_screen,
             get_hud_scale,
             set_hud_scale
         ])
