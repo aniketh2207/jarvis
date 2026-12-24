@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -166,3 +167,105 @@ def test_recent_endpoint_clamps_limit_1_to_50(tmp_path: Path, monkeypatch: pytes
         assert len(client.get("/recent?limit=0").json()) == 1
         assert len(client.get("/recent?limit=10").json()) == 10
         assert len(client.get("/recent?limit=200").json()) == 50
+
+
+def test_hud_gets_the_newest_notes_and_open_todos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_file = tmp_path / "jarvis_hud.db"
+    monkeypatch.setenv("DB_PATH", str(db_file))
+    settings = load_settings(env_path=tmp_path / "nonexistent.env")
+    repo = JarvisRepository(db_file)
+    for number in range(1, 8):
+        repo.add_note("note", f"note {number}")
+    repo.add_note("todo", "buy milk")
+    repo.add_note("todo", "call the bank")
+    repo.complete_note(repo.list_notes("todo")[0]["id"])
+    broadcaster = HudEventBroadcaster()
+    app = create_daemon_app(broadcaster=broadcaster, repository=repo, settings=settings)
+
+    with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+        ws.receive_json()  # state
+        ws.receive_json()  # telemetry
+        recent = ws.receive_json()
+        assert [n["text"] for n in recent["notes"]] == [f"note {n}" for n in (7, 6, 5, 4, 3)]
+        assert [set(n) for n in recent["todos"]] == [{"id", "text", "created_at"}]
+        assert recent["open_todos"] == 1
+        assert recent["todos"][0]["text"] == "call the bank"
+
+        # Every reply sends them again, so a change by voice shows up at once
+        repo.complete_note(recent["todos"][0]["id"])
+        broadcaster.emit_toast(status="ok", title="notes", message="Done, sir.")
+        assert ws.receive_json()["type"] == "toast"
+        assert ws.receive_json()["todos"] == []
+
+
+INDIA = timezone(timedelta(hours=5, minutes=30))
+
+
+def test_today_summary_counts_the_local_day(tmp_path: Path) -> None:
+    repo = JarvisRepository(tmp_path / "jarvis_hud.db")
+    now = datetime(2026, 12, 24, 10, 15, tzinfo=INDIA)
+
+    def at(day: int, hour: int) -> str:
+        utc = datetime(2026, 12, day, hour, 5, tzinfo=INDIA).astimezone(timezone.utc)
+        return utc.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    empty = repo.get_today_summary(tz=INDIA, now=now)
+    assert (empty["commands"], empty["cost_inr"], empty["average_cost_inr"]) == (0, 0.0, None)
+    assert empty["cost_by_hour_inr"] == [0.0] * 11
+
+    for text, status, day, hour in [
+        ("what time is it", "ok", 24, 1),  # Still the 23rd in UTC
+        ("close notepad", "error", 24, 9),
+        ("close chrome", "needs_confirmation", 24, 9),
+        ("[wake-only]", "ok", 24, 9),
+        ("[timer]", "ok", 24, 9),
+        ("yesterday", "ok", 23, 23),
+    ]:
+        repo.log_interaction(
+            raw_transcript=text, route="local_fast_path", status=status, timestamp=at(day, hour)
+        )
+    for service, web, cost, day, hour in [
+        ("vertex_ai", False, 0.10, 24, 1),
+        ("vertex_ai", True, 0.25, 24, 9),
+        ("cloud_tts", False, 0.05, 24, 10),
+        ("vertex_ai", False, 0.30, 23, 12),
+        ("vertex_ai", False, 0.10, 20, 12),
+        ("vertex_ai", False, 9.00, 10, 12),  # Older than a week
+    ]:
+        repo.log_cost(
+            service=service, model_or_voice="x", web_request=web, cost_inr=cost, timestamp=at(day, hour)
+        )
+
+    today = repo.get_today_summary(tz=INDIA, now=now)
+    assert (today["commands"], today["ok"], today["failed"]) == (3, 1, 1)
+    assert today["cost_inr"] == pytest.approx(0.40)
+    assert (today["ai_cost_inr"], today["web_cost_inr"], today["voice_cost_inr"]) == (0.10, 0.25, 0.05)
+    assert today["average_cost_inr"] == pytest.approx(0.20)
+    assert today["cost_by_hour_inr"] == [0.0] + [0.1] * 8 + [0.35, 0.4]
+
+
+def test_telemetry_says_what_jarvis_can_do(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_file = tmp_path / "jarvis_hud.db"
+    for name, value in {
+        "DB_PATH": str(db_file),
+        "GOOGLE_CLOUD_PROJECT": "",
+        "WEB_ANSWERS": "false",
+        "SCREEN_QUESTIONS": "true",
+        "SPOKEN_ALERTS": "false",
+    }.items():
+        monkeypatch.setenv(name, value)
+    settings = load_settings(env_path=tmp_path / "nonexistent.env")
+    broadcaster = HudEventBroadcaster()
+    app = create_daemon_app(
+        broadcaster=broadcaster, repository=JarvisRepository(db_file), settings=settings
+    )
+    with TestClient(app) as client:
+        before = client.get("/telemetry").json()
+        broadcaster.set_voice_loop_alive(True)
+        after = client.get("/telemetry").json()
+    assert before["abilities"] == {
+        "voice": False, "ai": False, "web": False, "screen": True, "alerts": False
+    }
+    assert after["abilities"]["voice"] is True
+    assert after["uptime_s"] >= 0
+    assert after["today"]["commands"] == 0

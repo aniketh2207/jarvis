@@ -92,7 +92,7 @@ Why the panel looks vague today: the background is 20% see-through, the cut corn
 
 **Done when:** opening and closing 20 times leaves the HUD in the same place and size with clicks still passing through, Alt+Tab and Alt+F4 behave, and a capture taken in full screen does not contain Jarvis.
 
-**Result:**
+**Result:** Built on 2026-12-24 on branch `feat/hud-full-screen`. "Full screen" in the panel opens it; Esc, the Close button or Alt+F4 closes it. The HUD's background loop hides the HUD only while full screen is in front, by asking Windows which window that is. The first version used focus events, which sometimes arrived in the wrong order and left the HUD on top. The yes/no card stays until the next reply, because every way a question can end sends one. Checked in the desktop program with simulated input: 50 rounds of Esc and 10 like Alt+F4 with the HUD unchanged afterwards, switching to another window and back, and captures of the screen and the active window without Jarvis in them. Not verified: a second monitor, and by voice.
 
 ## H4. Full-screen panels
 > Fill the full-screen mode with panels, using data Jarvis already has, plus notes.
@@ -115,7 +115,21 @@ Why the panel looks vague today: the background is 20% see-through, the cut corn
 
 **Done when:** every panel shows live data, nothing overlaps at those sizes, and the new tests pass.
 
-**Result:**
+**Result:** Built on 2026-12-24 on branch `feat/hud-full-screen` (`hud/src/components/FullPanels.tsx`). Six panels: system with alerts, timers, notes and to-dos, activity, AI usage and reply speed. `backend/daemon.py` now sends the five newest notes and open to-dos to the HUD on this PC. A finished timer can be dismissed here too. Nothing overlaps or runs off the screen at 1366x768 (100%, 125%, 150%), 1920x1080 (100%, 150%) and 2560x1440 (100%, 150%) with a five-line reply; on the smallest, timers and notes scroll. CPU with full screen open: 27% of one core on standby, 40% while thinking. Tests: 474 passed, 1 skipped, plus the HUD window test; desktop program rebuilt. Not verified: with real notes, and by voice.
+
+---
+
+## H5. Closer to the pictures
+> Redraw the core to match the chosen picture, turn full screen into a control centre around the same core, and add color palettes.
+
+**Files:** `hud/src/core/` (drawing), `hud/src/palette.ts`, `JarvisCore.tsx`, `TechBackground.tsx`, `PalettePicker.tsx`, `FullPanels.tsx`, `FullScreen.tsx`, `styles.css`, `lib.rs`, `backend/daemon.py`, `backend/db/repository.py`, `tests/test_phase3_daemon.py`.
+
+- **Core:** the detail is drawn once per size and color into layers, and each frame only turns and blends them. The bright dashed ring still shows CPU, RAM and VRAM. Errors are red in every palette.
+- **Control centre:** usage limits, today, system pulse, waiting on you, spend today, abilities and activity, on a honeycomb background with slow lights. Only real data is shown.
+- **Palettes:** Cyan, Blue, Ember and Ice. Chosen in full screen or the panel, shared by both windows and remembered.
+- **Data:** the daemon adds today's commands, success and spending, its uptime, and which abilities are on.
+
+**Result:** Built on 2026-12-24 on branch `feat/hud-full-screen`. Checked in a browser with sample data at 1366x768 (100%, 125%, 150%), 1920x1080 (100%, 150%) and 2560x1440 (100%, 150%): nothing overlaps or runs off the screen, and longer lists scroll. All four palettes and the red error state were checked. In the desktop program: full screen opens, is still marked to be left out of captures, a palette chosen there reaches the floating HUD, an open question stays up, the red warning shows, and the HUD stops drawing while hidden. CPU with a video playing: the floating HUD uses no more than before; full screen uses 58% of one core on standby (48% before) and 84% while speaking (58% before). Tests: 476 passed, 1 skipped, plus the HUD window test; desktop program rebuilt. Not repeated on this build: opening and closing many times, and a real capture taken in full screen; that code did not change. Not verified: by voice, with real notes and costs, and two monitors.
 
 ---
 

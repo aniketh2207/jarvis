@@ -111,6 +111,8 @@ npm run build        # TypeScript check + Vite bundle
 npm run tauri dev    # Launch floating Tauri HUD
 ```
 
+Click the core to talk, drag it to move it and Ctrl+scroll to resize it. Right-click it for details, settings, full screen and closing the HUD. Full screen is a control centre with usage limits, timers, notes, to-dos, spending, abilities and recent activity around the core; Esc closes it. The colors (Cyan, Blue, Ember or Ice) can be changed in either place. Windows leaves it out of screenshots and screen sharing, so your notes are never sent with a question about the screen.
+
 The HUD window intentionally uses `focus: false` and `WS_EX_NOACTIVATE` so it never steals focus from active apps.
 
 ## Example Voice Commands
