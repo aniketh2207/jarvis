@@ -77,7 +77,7 @@ P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10. Do P1 before adding more tools.
 ## P9. Clipboard actions
 > Add "summarize my clipboard", "read my clipboard" and "rewrite my clipboard more formally". Only read the clipboard on request, truncate to a safe length, and show on the HUD that the clipboard was sent to the cloud model. If it looks like a password or key, refuse and say why.
 
-**Result:** _not done_
+**Result:** Done on 2026-12-24 (`backend/system_tools/clipboard.py`, `backend/router/clipboard_commands.py`). "Read" is spoken without the model (up to 600 characters; the words do go to Google to become speech). "Summarize" sends up to 8,000 characters. "Rewrite", "translate" or "fix the grammar in" sends up to 4,000 and puts the new text on the clipboard; "restore my clipboard" undoes it, and nothing is replaced if the reply was cut short or something else was copied meanwhile. The clipboard is read only on request and stays out of the history and conversation memory. The HUD bar turns red and shows "CLIPBOARD > CLOUD". Passwords, keys and card numbers are refused, as is anything a password manager marked private; this is a best guess and can miss a simple password such as a plain word. Checked with a real, separate Windows clipboard and real requests on made-up text. Not verified: by voice, and with the user's own password manager.
 
 ## P10. Spoken alerts
 > Optional proactive alerts, off by default: battery under 15% unplugged, disk under 10 GB, and finished timers (P2). Speak only when idle, at most once per hour per alert, never during a follow-up window, and obey a quiet hours setting. Tests for cooldowns and quiet hours.

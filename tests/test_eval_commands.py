@@ -75,6 +75,7 @@ class _Jarvis:
                 "notes", command.action, _changed_fields(command)
             ),
         }
+        fakes["read_clipboard"] = lambda: "made-up text"
         for name, fake in fakes.items():
             monkeypatch.setattr(fast_path, name, fake)
         monkeypatch.setattr(

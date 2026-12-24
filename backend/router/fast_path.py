@@ -9,12 +9,15 @@ from pathlib import Path
 from typing import Any, Callable
 
 from backend.brain.private_context import (
+    CLIPBOARD_REWRITE_INSTRUCTION,
+    CLIPBOARD_SUMMARY_INSTRUCTION,
     NOTES_INSTRUCTION,
     SCREEN_INSTRUCTION,
     PrivateContext,
 )
 from backend.db.repository import JarvisRepository
 from backend.router.answers import NEVER_MIND, answer_question
+from backend.router.clipboard_commands import ClipboardAction, parse_clipboard_command
 from backend.router.corrections import closest, correct_misheard
 from backend.router.note_commands import parse_note_command
 from backend.router.normalizer import is_compound_command, normalize_transcript
@@ -23,6 +26,12 @@ from backend.router.timer_commands import parse_several_timers, parse_timer_comm
 from backend.router.web_questions import needs_web
 from backend.system_tools.apps import manage_app, resolve_app_spec
 from backend.system_tools.brightness import control_brightness
+from backend.system_tools.clipboard import (
+    PrivateClipboardError,
+    looks_secret,
+    read_clipboard,
+    write_clipboard,
+)
 from backend.system_tools.contracts import ConfirmationGate, PendingConfirmation, make_result
 from backend.system_tools.media_focus import control_media_focus
 from backend.system_tools.notes import NoteCommand, notes_for_summary, run_note_command
@@ -44,6 +53,9 @@ from backend.system_tools.workspace import open_workspace
 CONFIRMATION_TIMEOUT_S = 8.0
 QUESTION_TTL_S = 30.0
 WEB_FOLLOW_UP_S = 45.0
+CLIPBOARD_SPOKEN_CHARS = 600  # About 40 seconds of speech
+CLIPBOARD_SENT_CHARS = 8000
+CLIPBOARD_REWRITE_CHARS = 4000
 ROUTINE_MATCH = 0.7
 BARE_ROUTINE_MATCH = 0.85
 _STOP_ROUTINE = re.compile(
@@ -170,6 +182,7 @@ class FastPathRouter:
         self.screen_questions = screen_questions
         self._may_look_at_screen = False  # Asked once each time Jarvis is started
         self._private: PrivateContext | None = None
+        self._clipboard_before: str | None = None  # What the last rewrite replaced
         # Told what is being taken from the PC, so the HUD can show it
         self.on_private_use: Callable[[str], None] = lambda _what: None
         self._paused_routine: _PausedRoutine | None = None
@@ -300,6 +313,86 @@ class FastPathRouter:
             "screen", SCREEN_INSTRUCTION, question=question, image_png=picture
         )
         return make_result("ok", "screen_capture", "Looking at the screen, sir.")
+
+    def _clipboard(self, action: ClipboardAction, request: str) -> tuple[str, dict[str, Any]]:
+        def _run() -> dict[str, Any]:
+            return self._restore_clipboard() if action == "restore" else self._use_clipboard(
+                action, request
+            )
+
+        return ("clipboard", self.runner.run("clipboard", action, _run))
+
+    def _use_clipboard(self, action: ClipboardAction, request: str) -> dict[str, Any]:
+        """Read the clipboard aloud, or prepare it for the model."""
+        name = f"clipboard_{action}"
+        try:
+            text = read_clipboard().strip()
+        except PrivateClipboardError:
+            text, secret = "", True
+        except OSError:
+            return make_result("error", name, "I couldn't open the clipboard, sir.")
+        else:
+            secret = looks_secret(text)
+        if secret:
+            message = (
+                "That looks like a password, key or card number, sir, so I won't read it out or "
+                "send it anywhere."
+            )
+            return make_result("unsupported", name, message)
+        if not text:
+            return make_result("ok", name, "There is no text on your clipboard, sir.")
+
+        if action == "read":
+            self.on_private_use("clipboard")  # Google turns the words into speech
+            if len(text) > CLIPBOARD_SPOKEN_CHARS:
+                text = f"{text[:CLIPBOARD_SPOKEN_CHARS]}... and it goes on, sir."
+            return make_result("ok", name, text)
+        if action == "rewrite" and len(text) > CLIPBOARD_REWRITE_CHARS:
+            message = f"That is too long to rewrite, sir. I can do {CLIPBOARD_REWRITE_CHARS} characters."
+            return make_result("unsupported", name, message)
+
+        self.on_private_use("clipboard")
+        if action == "rewrite":
+            self._private = PrivateContext(
+                "clipboard",
+                CLIPBOARD_REWRITE_INSTRUCTION,
+                question=request,
+                text=text,
+                max_output_tokens=4096,
+                finish=lambda new_text: self._replace_clipboard(text, new_text),
+            )
+        else:
+            if len(text) > CLIPBOARD_SENT_CHARS:
+                request += " (Only the first part is included. Say so.)"
+            self._private = PrivateContext(
+                "clipboard",
+                CLIPBOARD_SUMMARY_INSTRUCTION,
+                question=request,
+                text=text[:CLIPBOARD_SENT_CHARS],
+            )
+        return make_result("ok", name, "Sent to the model.")
+
+    def _replace_clipboard(self, original: str, new_text: str) -> dict[str, Any]:
+        try:
+            if read_clipboard().strip() != original:
+                message = "Your clipboard changed in the meantime, sir, so I left it alone."
+                return make_result("error", "clipboard_rewrite", message)
+            write_clipboard(new_text)
+        except (OSError, PrivateClipboardError):
+            return make_result("error", "clipboard_rewrite", "I couldn't update the clipboard, sir.")
+        self._clipboard_before = original
+        message = "Rewritten, sir. It's on your clipboard. Say 'restore my clipboard' to undo it."
+        return make_result("ok", "clipboard_rewrite", message)
+
+    def _restore_clipboard(self) -> dict[str, Any]:
+        if self._clipboard_before is None:
+            return make_result("ok", "clipboard_restore", "There is nothing to put back, sir.")
+        try:
+            write_clipboard(self._clipboard_before)
+        except OSError:
+            return make_result("error", "clipboard_restore", "I couldn't update the clipboard, sir.")
+        self._clipboard_before = None
+        return make_result("ok", "clipboard_restore", "Your earlier text is back, sir.")
 
     def take_private_context(self, raw_transcript: str) -> PrivateContext | None:
         """Hand over, once, what the user asked the model to look at."""
@@ -613,8 +706,11 @@ class FastPathRouter:
             return pending_res
 
         match_result = self._match_command(normalized)
-        if match_result is None and not exact and (area := parse_screen_question(normalized)):
-            match_result = self._look_at_screen(area, raw_transcript)
+        if match_result is None and not exact:
+            if action := parse_clipboard_command(normalized):
+                match_result = self._clipboard(action, raw_transcript)
+            elif area := parse_screen_question(normalized):
+                match_result = self._look_at_screen(area, raw_transcript)
             if self._private is not None:
                 return None
         if match_result is None and not exact and (corrected := correct_misheard(normalized)):
@@ -638,6 +734,7 @@ class FastPathRouter:
             tool_name=tool_name,
             result=result,
             latency_ms=(time.perf_counter() - t0) * 1000.0,
+            private=tool_name == "clipboard",
         )
 
     def _match_command(self, text: str) -> tuple[str, dict[str, Any]] | None:

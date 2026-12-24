@@ -19,6 +19,7 @@ minimum_accuracy:
   goodbye: 1.0
   no_action: 1.0
   screen: 1.0
+  clipboard: 1.0
   model: 1.0
 
 cases:
@@ -134,6 +135,13 @@ cases:
     - {say: "How do I clean my screen?", route: model}
     - {say: "What's the screen resolution of an iPad?", route: model}
     - {say: "What is the code for France?", route: model}
+
+  clipboard:  # "local" is read aloud here; "model" sends the text to the AI
+    - {say: "Read my clipboard.", route: local}
+    - {say: "What's on my clip board?", route: local}
+    - {say: "Summarize my clipboard", route: model}
+    - {say: "Rewrite my clipboard more formally.", route: model}
+    - {say: "Restore my clipboard", route: local}
 
   model:
     - {say: "What's the capital of France?", route: model}
