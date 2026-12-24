@@ -16,6 +16,7 @@ _CURRENT = re.compile(
     r"(?:score|price|version|rate|release|update|president|prime minister|ceo|champion|match|game|"
     r"result|event|model|episode|season)s?|"
     r"(?:stock|share|gold|petrol|fuel|bitcoin|crypto|silver) (?:price|rate)s?|exchange rate|"
+    r"box office|(?:opening|total|worldwide) collections?|highest gross\w*|"
     r"price of|who (?:won|is winning|is playing)|(?:score|result) of|"
     r"(?:release date|when (?:does|is|will) .+ (?:come out|release|released|launch))|"
     r"what(?:s| is) happening (?:in|with|at))\b"
@@ -26,7 +27,31 @@ _LOCAL = re.compile(
     r"increase|decrease|switch)\b|\b(?:my|your) |\bjarvis\b|\b(?:clipboard|timer|screen)\b|"
     r"\b(?:and|then) (?:open|close|set|turn|play|pause|mute|lock|run|start|add|remind)\b"
 )
-_FOLLOW_UP = re.compile(r"^(?:and|what about|how about|in|for)\b")
+_FOLLOW_UP = re.compile(r"^(?:and|or|what about|how about|in|for)\b")
+
+_HERE = re.compile(
+    r"\b(?:(?:in|at|for|near|around) my (?:location|city|town|area|place)|near me|around here|here)\b"
+)
+_WEATHER = re.compile(
+    r"\b(?:weather|forecast|temperature|umbrella|rain\w*|snow\w*|sunny|hot|cold)\b"
+)
+# A weather question made only of these words names no place
+_NO_PLACE_WORDS = frozenset(
+    "what whats is the a an how hows like will would it be going to do does i need should take tell "
+    "me give show check get about look up on in at for of web internet online current currently "
+    "weather forecast temperature umbrella rain raining rainy snow snowing snowy sunny hot cold "
+    "today todays tomorrow tomorrows tonight now right outside this next week weekend morning "
+    "afternoon evening night later day days hey jarvis and please monday tuesday wednesday thursday "
+    "friday saturday sunday".split()
+)
+
+
+def asks_about_here(normalized: str) -> bool:
+    """Return True for "petrol price near me", or for the weather without a place."""
+    if _HERE.search(normalized):
+        return True
+    words = [word for word in normalized.split() if not word.isdigit()]
+    return bool(_WEATHER.search(normalized)) and set(words) <= _NO_PLACE_WORDS
 
 
 def needs_web(normalized: str, *, just_answered: bool = False) -> bool:
@@ -37,6 +62,7 @@ def needs_web(normalized: str, *, just_answered: bool = False) -> bool:
     """
     if _ASKED_FOR.search(normalized):
         return True
+    normalized = _HERE.sub("", normalized)  # "My city" does not make it about this PC
     if _LOCAL.search(normalized):
         return False
     if _CURRENT.search(normalized):

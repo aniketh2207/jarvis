@@ -121,7 +121,7 @@ The HUD window intentionally uses `focus: false` and `WS_EX_NOACTIVATE` so it ne
 - **Apps & Workspaces:** "open notepad", "open jarvis workspace", "close Chrome" (destructive actions require direct yes/no confirmation within 8 seconds)
 - **Timers & reminders:** "set a timer for 10 minutes", "remind me to drink water in 30 minutes", "how long is left", "add 5 minutes to the timer", "change the timer to 20 minutes", "rename the timer to pasta", "snooze", "cancel the timer"
 - **Notes & to-dos:** "note that the wifi code changed", "add buy milk to my to-do list", "what are my to-dos", "mark buy milk done" (also finds notes), "what are my notes", "read my last note", "export my notes", "summarize my notes"
-- **Web answers (when switched on):** "what's the weather in Pune", "what's the latest news", "look up ..."
+- **Web answers (when switched on):** "my location is Hyderabad", "what's the weather", "what's the weather in Pune", "what's the latest news", "look up ..."
 - **Screen:** "what's on my screen", "explain this error"
 - **Clipboard:** "read my clipboard", "summarize my clipboard", "rewrite my clipboard more formally", "restore my clipboard"
 - **Routines:** "run study mode", "start my study routine", "switch off study mode" (puts volume and brightness back), "what routines do I have"
@@ -136,6 +136,7 @@ The HUD window intentionally uses `focus: false` and `WS_EX_NOACTIVATE` so it ne
 - No LLM-generated strings are ever passed to shell commands or PowerShell.
 - Timers and reminders are stored only in the local database and deleted once answered or cancelled. A finished one is spoken when Jarvis is idle, repeated once after 60 seconds, then shown on the HUD until dismissed. Reminder words are sent to Google Cloud to be spoken.
 - While Jarvis is listening, thinking or speaking, every app making sound is muted and players that support Windows media controls are paused (others, such as VLC, keep playing silently). This includes calls. Both are undone on standby. Muted apps are listed in `data/muted_apps.json` for that moment so they can be unmuted after a crash.
+- Your saved location stays in the local database. It is sent to Google only with a web question that needs it, such as "what's the weather".
 - Notes and to-dos stay in the local database and out of the command history. The AI model sees them only when you say "summarize my notes". Reading them aloud sends those words to Google Cloud Text-to-Speech.
 - "What's on my screen?" sends one picture to the AI model, only when you ask. It is never saved, and the HUD bar turns red while it is in use.
 - The clipboard is read only when you ask. Text that looks like a password, key or card number is refused, but a simple password can be missed.

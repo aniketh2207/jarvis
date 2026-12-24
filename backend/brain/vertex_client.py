@@ -70,6 +70,12 @@ def _grounding(response: Any) -> Any | None:
     return getattr(candidates[0], "grounding_metadata", None) if candidates else None
 
 
+def _skipped_the_search(response: Any) -> bool:
+    """Return True for an answer the model did not look up; a question back needs no source."""
+    text = (getattr(response, "text", None) or "").strip()
+    return not _web_sources(response) and not text.endswith("?")
+
+
 def _web_sources(response: Any) -> list[str]:
     """Return the names of the sites an answer came from, such as "bbc.com"."""
     names: list[str] = []
@@ -116,7 +122,9 @@ JARVIS_BASE_INSTRUCTION = (
     "or for reading notes and to-dos. When asked to set, stop, change or check one of those, say "
     "you did not catch the command and ask the user to repeat it; never say it was done, and "
     "never use other tools instead. You cannot see the screen or the clipboard in this reply, so "
-    "never describe them. Close an app only when the user names that app."
+    "never describe them. Close an app only when the user names that app. You cannot look up live "
+    "facts in this reply, such as the weather, news, prices, scores or box office figures: say so, "
+    "and never state one, not even from earlier replies."
 )
 
 # Used instead of the base instruction when the model may search the web.
@@ -441,6 +449,7 @@ class VertexBrainClient:
         private_context: PrivateContext | None = None,
         on_sentence: Callable[[str], None] | None = None,
         use_web: bool = False,
+        home_location: str | None = None,
     ) -> BrainResponse:
         """Send a transcript to Vertex AI with thinking_level=minimal and execute any tool calls.
 
@@ -449,7 +458,8 @@ class VertexBrainClient:
 
         `use_web` lets the model search the web instead of using Jarvis's tools; Google does not
         allow both in one request. The reply ends by saying where it came from, and an answer the
-        model did not look up is replaced, so it is never spoken early either.
+        model did not look up is replaced, so it is never spoken early either. `home_location` is
+        where the user is, given only when the question is about that place.
 
         `on_sentence` receives each sentence as it is written. It is used only without tools:
         with them, early words could claim an action that then fails or needs a yes.
@@ -484,6 +494,8 @@ class VertexBrainClient:
         history_contents = self.memory.get_history_contents()
         if use_web:
             cleaned_request = f"Search the web to answer this: {cleaned}"
+            if home_location:
+                cleaned_request += f" (The place is {home_location}.)"
         else:
             cleaned_request = cleaned
         if private_context is not None:
@@ -518,7 +530,7 @@ class VertexBrainClient:
         tool_messages: list[str] = []
         pending_final_synthesis = False
 
-        def _record_usage(resp: Any) -> None:
+        def _record_usage(resp: Any, *, is_retry: bool = False) -> None:
             nonlocal total_in, total_out, total_thought, total_cached, total_cost_usd, total_cost_inr
             usage = getattr(resp, "usage_metadata", None)
             in_tok = int(getattr(usage, "prompt_token_count", 0) or 0)
@@ -547,7 +559,7 @@ class VertexBrainClient:
                 output_tokens=out_tok,
                 thought_tokens=thought_tok,
                 cached_tokens=cached_tok,
-                web_request=use_web,
+                web_request=use_web and not is_retry,
                 web_searches=searches,
                 cost_usd=step_usd,
                 cost_inr=step_inr,
@@ -574,7 +586,9 @@ class VertexBrainClient:
                 on_sentence=on_sentence if active_tools is None else None,
                 max_output_tokens=private_context.max_output_tokens if private_context else None,
             )
-            _record_usage(response)
+            _record_usage(response, is_retry=use_web and round_idx > 0)
+            if use_web and round_idx == 0 and _skipped_the_search(response):
+                continue  # It happens now and then, and asking once more is usually enough
 
             function_calls = getattr(response, "function_calls", None) or []
             if not function_calls or self.tool_executor is None:
@@ -639,8 +653,8 @@ class VertexBrainClient:
                 or "I received your request, sir, though no text response was returned."
             )
 
-        if use_web and not _web_sources(response) and not reply_text.endswith("?"):
-            reply_text = NO_WEB_SOURCE  # The model skipped the search, so the answer may be made up
+        if use_web and _skipped_the_search(response):
+            reply_text = NO_WEB_SOURCE  # The answer may be made up
 
         # Store only plain user/assistant text in RAM (never raw tool payloads). The source note is
         # left out, or the model starts to add one of its own.

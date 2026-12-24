@@ -19,7 +19,7 @@ from backend.db.repository import JarvisRepository
 from backend.router.fast_path import FastPathRouter
 from backend.router.normalizer import normalize_transcript
 from backend.router.timer_commands import parse_duration, parse_timer_command
-from backend.system_tools.contracts import ConfirmationGate
+from backend.system_tools.contracts import ConfirmationGate, make_result
 from backend.system_tools.timers import (
     TimerCommand,
     TimerSelector,
@@ -477,6 +477,21 @@ def test_media_stays_quiet_until_standby(
     assert loop.media[:5] == [
         ("release", 0), ("hush", 0), ("release", 3), ("hush", 3), ("release", end)
     ]  # fmt: skip
+
+
+def test_playing_media_ends_the_conversation_so_it_starts_at_once(
+    repo: JarvisRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "backend.router.fast_path.control_media_focus",
+        lambda action: make_result("ok", f"media_{action}", action),
+    )
+    loop = _Loop(
+        repo, tmp_path, monkeypatch, wakes=["wake"], replies=["pause the media", "play the media"]
+    )
+    # Pausing still listens for a reply; playing goes straight to standby
+    assert loop.events == ["listen", "pause", "listen", "play"]
+    assert loop.media[1:3] == [("hush", 0), ("release", 4)]
 
 
 def test_unanswered_timer_repeats_once(

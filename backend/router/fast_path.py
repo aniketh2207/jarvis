@@ -19,11 +19,12 @@ from backend.db.repository import JarvisRepository
 from backend.router.answers import NEVER_MIND, answer_question
 from backend.router.clipboard_commands import ClipboardAction, parse_clipboard_command
 from backend.router.corrections import closest, correct_misheard
+from backend.router.location_commands import LocationCommand, parse_location_command
 from backend.router.note_commands import parse_note_command
 from backend.router.normalizer import is_compound_command, normalize_transcript
 from backend.router.screen_questions import parse_screen_question
 from backend.router.timer_commands import parse_several_timers, parse_timer_command
-from backend.router.web_questions import needs_web
+from backend.router.web_questions import asks_about_here, needs_web
 from backend.system_tools.apps import manage_app, resolve_app_spec
 from backend.system_tools.brightness import control_brightness
 from backend.system_tools.clipboard import (
@@ -63,6 +64,7 @@ _STOP_ROUTINE = re.compile(
     r" (?:(?:my|the) )?(.+)|(?:switch|turn) (?:(?:my|the) )?(.+) off"
 )
 _MEDIA = r"(?: (?:the |my )?(?:media|music|songs?|video|playback))?"
+_PLAY = re.compile(rf"(?:play|resume|unpause){_MEDIA}|(?:continue|keep) playing{_MEDIA}")
 _RUN_ROUTINE = re.compile(r"(?:run|start|begin|activate|launch|do)\s+(?:(?:my|the)\s+)?(.+)")
 
 _CONFIRM_WORDS = frozenset({
@@ -179,6 +181,7 @@ class FastPathRouter:
         self.routines = routines or RoutineBook()
         self.web_daily_cap = web_daily_cap
         self._last_web_question: float | None = None
+        self._play_requested = False
         self.screen_questions = screen_questions
         self._may_look_at_screen = False  # Asked once each time Jarvis is started
         self._private: PrivateContext | None = None
@@ -252,6 +255,43 @@ class FastPathRouter:
                 pending_kwargs={"action": action},
             ),
         )
+
+    def take_play_request(self) -> bool:
+        """Return True once after "play the media" worked, because it starts on standby."""
+        requested, self._play_requested = self._play_requested, False
+        return requested
+
+    def _location(self, command: LocationCommand) -> dict[str, Any]:
+        def _run() -> dict[str, Any]:
+            if command.action == "set":
+                self.repository.set_preference("location", command.place)
+                message = f"{command.place} it is, sir. I'll use that when you don't name a place."
+            elif command.action == "forget":
+                self.repository.set_preference("location", None)
+                message = "Forgotten, sir."
+            elif place := self.repository.get_preference("location"):
+                message = f"Your saved location is {place}, sir."
+            else:
+                message = "You haven't told me, sir. Say 'my location is', and then your city."
+            return make_result("ok", f"location_{command.action}", message)
+
+        return self.runner.run("location", command.action, _run)
+
+    def place_for(self, raw_transcript: str) -> str | None:
+        """Return the saved location, but only for a question about where the user is."""
+        if not asks_about_here(normalize_transcript(raw_transcript)):
+            return None
+        return self.repository.get_preference("location")
+
+    def _ask_for_place(self, normalized: str) -> dict[str, Any] | None:
+        """Ask where the user is, because a web search would guess."""
+        if not self._needs_web(normalized) or not asks_about_here(normalized):
+            return None
+        if self.repository.get_preference("location"):
+            return None
+        self._last_web_question = time.monotonic()  # So that just a city answers it
+        message = "Which place, sir? To save one, say 'my location is', and then your city."
+        return make_result("ok", "location_ask", message)
 
     def _performance(self, metric: str) -> tuple[str, dict[str, Any]]:
         return (
@@ -650,6 +690,13 @@ class FastPathRouter:
     def route(self, raw_transcript: str) -> FastPathMatch | None:
         """Attempt deterministic local routing; return None to fall through to Vertex AI."""
         self._private = None
+        self._play_requested = False
+        match = self._route(raw_transcript)
+        if match is not None and match.result["action"] == "media_play":
+            self._play_requested = match.result["status"] == "ok"
+        return match
+
+    def _route(self, raw_transcript: str) -> FastPathMatch | None:
         normalized = normalize_transcript(raw_transcript)
         asked = self._open_question if normalized and self.awaiting_answer else None
         if asked is None:
@@ -707,7 +754,9 @@ class FastPathRouter:
 
         match_result = self._match_command(normalized)
         if match_result is None and not exact:
-            if action := parse_clipboard_command(normalized):
+            if location := parse_location_command(raw_transcript):
+                match_result = ("location", self._location(location))
+            elif action := parse_clipboard_command(normalized):
                 match_result = self._clipboard(action, raw_transcript)
             elif area := parse_screen_question(normalized):
                 match_result = self._look_at_screen(area, raw_transcript)
@@ -723,6 +772,8 @@ class FastPathRouter:
             match_result = ("routine", routine_result)
         if match_result is None and not exact:
             match_result = self._web_limit_reached(normalized)
+        if match_result is None and not exact and (question := self._ask_for_place(normalized)):
+            match_result = ("web_search", question)
         if match_result is None:
             return None
 
@@ -734,7 +785,7 @@ class FastPathRouter:
             tool_name=tool_name,
             result=result,
             latency_ms=(time.perf_counter() - t0) * 1000.0,
-            private=tool_name == "clipboard",
+            private=tool_name in ("clipboard", "location"),
         )
 
     def _match_command(self, text: str) -> tuple[str, dict[str, Any]] | None:
@@ -982,7 +1033,7 @@ class FastPathRouter:
             return self._brightness("decrease", level=15)
 
         # 3. Media & Focus
-        if re.fullmatch(rf"(?:play|resume){_MEDIA}", text):
+        if _PLAY.fullmatch(text):
             return self._media("play")
         if re.fullmatch(rf"pause{_MEDIA}", text):
             return self._media("pause")

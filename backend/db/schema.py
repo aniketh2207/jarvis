@@ -69,6 +69,11 @@ CREATE TABLE IF NOT EXISTS notes (
     done_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS preferences (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_interactions_timestamp
     ON interactions(timestamp);
 
