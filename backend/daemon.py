@@ -283,6 +283,12 @@ class HudEventBroadcaster:
             self._private_use = what
         self._dispatch({"type": "private_use", "what": what})
 
+    def end_private_use(self) -> None:
+        with self._state_lock:
+            in_use = bool(self._private_use)
+        if in_use:
+            self.emit_private_use("")
+
     def emit_audio_level(self, level: float, source: str = "mic") -> None:
         """Emit throttled (~20 Hz) normalized audio energy [0.0..1.0] for HUD waveform rings."""
         if self.client_count() == 0:

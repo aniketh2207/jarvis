@@ -36,7 +36,7 @@ from backend.router.fast_path import (  # noqa: E402
     FastPathRouter,
     format_confirmation_question,
 )
-from backend.system_tools.contracts import ConfirmationGate  # noqa: E402
+from backend.system_tools.contracts import ConfirmationGate, make_result  # noqa: E402
 from backend.system_tools.media_focus import set_media_hush  # noqa: E402
 from backend.system_tools.media_hush import MediaHush  # noqa: E402
 from backend.system_tools.notes import export_notes  # noqa: E402
@@ -127,7 +127,19 @@ def _speak_with_hud(
     return tts.speak(text, **kwargs)
 
 
-def process_transcript(
+def process_transcript(*, hud: HudEventBroadcaster | None = None, **turn: Any) -> bool:
+    """Handle one sentence, and turn off the HUD's "in use" sign afterwards.
+
+    Returns True if spoken playback was interrupted via wake-word barge-in.
+    """
+    try:
+        return _process_transcript(hud=hud, **turn)
+    finally:
+        if hud is not None:
+            hud.end_private_use()
+
+
+def _process_transcript(
     *,
     transcript: str,
     stt_ms: float,
@@ -174,10 +186,10 @@ def process_transcript(
             spoken_msg = str(res.get("message", ""))
             err_msg = spoken_msg if status in ("error", "unsupported") else None
             if fp_match.private and err_msg is not None:
-                err_msg = "Note command failed"
+                err_msg = f"{fp_match.tool_name.capitalize()} command failed"
 
             interaction_id = repo.log_interaction(
-                raw_transcript="[note]" if fp_match.private else transcript,
+                raw_transcript="[note]" if fp_match.tool_name == "notes" else transcript,
                 route="local_fast_path",
                 tool_name=fp_match.tool_name,
                 status=status,
@@ -312,7 +324,7 @@ def process_transcript(
         elif fast_path is not None and fast_path.take_web_question(transcript):
             reply_options["use_web"] = True
         # Without tools it cannot act on the PC, so it can be spoken while it is being written
-        if "private_context" in reply_options:
+        if private is not None and private.finish is None:
             streamed = StreamedReply(
                 lambda on_sentence: brain.generate_reply(
                     question, on_sentence=on_sentence, **reply_options
@@ -335,12 +347,19 @@ def process_transcript(
             brain_resp = (
                 streamed.result()
                 if streamed is not None
-                else brain.generate_reply(transcript, **reply_options)
+                else brain.generate_reply(question, **reply_options)
             )
             reply_wait_ms = brain_resp.latency_ms
             tts_res = None
         spoken_text = brain_resp.text
         final_status = brain_resp.final_status
+        if private is not None and private.finish is not None:
+            finished = (
+                private.finish(brain_resp.text)
+                if brain_resp.is_whole
+                else make_result("error", private.kind, "I couldn't finish that, sir. Nothing changed.")
+            )
+            spoken_text, final_status = str(finished["message"]), str(finished["status"])
         new_pending = (
             fast_path.confirmation_gate.get_active() if fast_path is not None else None
         )
@@ -477,9 +496,6 @@ def process_transcript(
                     mic_stream.unmute_input()
         _emit_state(hud, "idle", "Standing by")
         return False
-    finally:
-        if hud is not None:
-            hud.emit_private_use("")
 
 
 DISMISSAL_PHRASES = frozenset({

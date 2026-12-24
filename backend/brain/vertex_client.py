@@ -191,6 +191,7 @@ class BrainResponse:
     tool_names: tuple[str, ...] = field(default_factory=tuple)
     final_status: str = "ok"
     error_message: str | None = None
+    is_whole: bool = True  # False when the model returned nothing or ran out of room
 
 
 class ConversationMemory:
@@ -381,6 +382,7 @@ class VertexBrainClient:
         include_tools: bool = True,
         tools: list[Any] | None = None,
         on_sentence: Callable[[str], None] | None = None,
+        max_output_tokens: int | None = None,
     ) -> Any:
         active_tools: list[Any] | None = None
         if include_tools:
@@ -404,7 +406,7 @@ class VertexBrainClient:
             request = {
                 "model": self.model,
                 "contents": contents,
-                "config": _build_config(level, max_tokens),
+                "config": _build_config(level, max_output_tokens or max_tokens),
             }
             if on_sentence is None:
                 return self._client.models.generate_content(**request)
@@ -570,6 +572,7 @@ class VertexBrainClient:
                 include_tools=active_tools is not None,
                 tools=active_tools,
                 on_sentence=on_sentence if active_tools is None else None,
+                max_output_tokens=private_context.max_output_tokens if private_context else None,
             )
             _record_usage(response)
 
@@ -624,6 +627,11 @@ class VertexBrainClient:
         aggregated_error = "; ".join(error_messages) if error_messages else None
         latency_ms = (time.perf_counter() - t0) * 1000.0
         reply_text = (getattr(response, "text", None) or "").strip()
+        candidates = getattr(response, "candidates", None) or []
+        ran_out = bool(candidates) and (
+            getattr(candidates[0], "finish_reason", None) == types.FinishReason.MAX_TOKENS
+        )
+        is_whole = bool(reply_text) and not ran_out
         if not reply_text:
             reply_text = (
                 aggregated_error
@@ -657,4 +665,5 @@ class VertexBrainClient:
             tool_names=tuple(tools_called),
             final_status=worst_status,
             error_message=aggregated_error,
+            is_whole=is_whole,
         )

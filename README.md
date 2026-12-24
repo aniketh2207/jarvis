@@ -122,6 +122,7 @@ The HUD window intentionally uses `focus: false` and `WS_EX_NOACTIVATE` so it ne
 - **Notes & to-dos:** "note that the wifi code changed", "add buy milk to my to-do list", "what are my to-dos", "mark buy milk done" (also finds notes), "what are my notes", "read my last note", "export my notes", "summarize my notes"
 - **Web answers (when switched on):** "what's the weather in Pune", "what's the latest news", "look up ..."
 - **Screen:** "what's on my screen", "explain this error"
+- **Clipboard:** "read my clipboard", "summarize my clipboard", "rewrite my clipboard more formally", "restore my clipboard"
 - **Routines:** "run study mode", "start my study routine", "switch off study mode" (puts volume and brightness back), "what routines do I have"
 - **Status:** "system status", "cpu usage", "check battery and ram usage"
 - **Compound / open-ended:** routed to Vertex AI with the last 4 text exchanges (2-minute idle expiry, RAM only)
@@ -136,6 +137,7 @@ The HUD window intentionally uses `focus: false` and `WS_EX_NOACTIVATE` so it ne
 - While Jarvis is listening, thinking or speaking, every app making sound is muted and players that support Windows media controls are paused (others, such as VLC, keep playing silently). This includes calls. Both are undone on standby. Muted apps are listed in `data/muted_apps.json` for that moment so they can be unmuted after a crash.
 - Notes and to-dos stay in the local database and out of the command history. The AI model sees them only when you say "summarize my notes". Reading them aloud sends those words to Google Cloud Text-to-Speech.
 - "What's on my screen?" sends one picture to the AI model, only when you ask. It is never saved, and the HUD bar turns red while it is in use.
+- The clipboard is read only when you ask. Text that looks like a password, key or card number is refused, but a simple password can be missed.
 - Tool calls are logged to the `tool_audit` table (tool, action, risk, confirmed, status) with no transcript text.
 - Old transcript text is redacted after `TRANSCRIPT_RETENTION_DAYS` without deleting rows needed for cost accounting.
 - The local daemon refuses non-loopback bind addresses and clamps `/recent` limits to `1-50`.
