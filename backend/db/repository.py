@@ -494,6 +494,8 @@ class JarvisRepository:
         thought_tokens: int = 0,
         cached_tokens: int = 0,
         tts_chars: int = 0,
+        web_request: bool = False,
+        web_searches: int = 0,
         cost_usd: float = 0.0,
         cost_inr: float = 0.0,
         fx_rate_inr: float = DEFAULT_USD_TO_INR,
@@ -508,8 +510,8 @@ class JarvisRepository:
                 INSERT INTO cost_ledger (
                     timestamp, interaction_id, service, model_or_voice,
                     input_tokens, output_tokens, thought_tokens, cached_tokens,
-                    tts_chars, cost_usd, cost_inr, fx_rate_inr
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    tts_chars, web_request, web_searches, cost_usd, cost_inr, fx_rate_inr
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     ts,
@@ -521,6 +523,8 @@ class JarvisRepository:
                     thought_tokens,
                     cached_tokens,
                     tts_chars,
+                    int(web_request),
+                    web_searches,
                     cost_usd,
                     cost_inr,
                     fx_rate_inr,
@@ -531,6 +535,28 @@ class JarvisRepository:
             return int(cursor.lastrowid)
         finally:
             conn.close()
+
+    def count_web_requests_today(self, *, now: datetime | None = None) -> int:
+        """Count the questions that could search the web today (local calendar day)."""
+        rows = self._read(
+            """
+            SELECT COUNT(*) AS cnt FROM cost_ledger
+            WHERE web_request = 1 AND timestamp >= ? AND timestamp < ?
+            """,
+            _local_day_bounds_utc(now=now),
+        )
+        return int(rows[0]["cnt"])
+
+    def count_web_searches_this_month(self) -> int:
+        """Count Google searches this month; one question can use several."""
+        rows = self._read(
+            """
+            SELECT COALESCE(SUM(web_searches), 0) AS cnt FROM cost_ledger
+            WHERE timestamp >= ? AND timestamp < ?
+            """,
+            _utc_month_bounds(_current_utc_year_month()),
+        )
+        return int(rows[0]["cnt"])
 
     def get_daily_vertex_call_count(
         self,

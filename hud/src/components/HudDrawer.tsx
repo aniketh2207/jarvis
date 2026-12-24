@@ -20,6 +20,8 @@ export interface DrawerTelemetry {
   chirp_remaining: number;
   chirp_limit: number;
   total_commands: number;
+  web_today?: number | null; // null when web answers are switched off
+  web_daily_cap?: number;
   reply_times?: { local: ReplyTimes; model: ReplyTimes };
 }
 
@@ -283,6 +285,14 @@ export function HudDrawer({
             <span className="setting-lbl">Vertex calls today</span>
             <span className="setting-val">
               {telemetry ? `${telemetry.vertex_today}/${telemetry.vertex_daily_cap}` : "--"}
+            </span>
+          </div>
+          <div className="setting-row">
+            <span className="setting-lbl">Web questions today</span>
+            <span className="setting-val">
+              {typeof telemetry?.web_today === "number"
+                ? `${telemetry.web_today}/${telemetry.web_daily_cap}`
+                : "Off"}
             </span>
           </div>
           <div className="setting-row">

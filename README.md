@@ -58,6 +58,7 @@ Key settings:
 - `TRANSCRIPT_RETENTION_DAYS`: older transcript/error text is redacted at startup while preserving `cost_ledger` totals (default `30`).
 - `NOTES_EXPORT_DIR`: folder for "export my notes" and `--export-notes` (empty turns exporting off).
 - `NOTES_RETENTION_DAYS`: delete notes and finished to-dos after this many days (default `0`, keep them; open to-dos always stay).
+- `WEB_ANSWERS`: look up news, weather, prices and similar questions with Google Search (default `false`). 5,000 searches a month are free, then $14 per 1,000. `WEB_DAILY_CAP` limits web questions per day (default `20`).
 - `HUD_WS_HOST` / `HUD_WS_PORT`: loopback-only WebSocket bind address (default `127.0.0.1:8765`; non-loopback hosts are rejected).
 
 ## Running
@@ -118,6 +119,7 @@ The HUD window intentionally uses `focus: false` and `WS_EX_NOACTIVATE` so it ne
 - **Apps & Workspaces:** "open notepad", "open jarvis workspace", "close Chrome" (destructive actions require direct yes/no confirmation within 8 seconds)
 - **Timers & reminders:** "set a timer for 10 minutes", "remind me to drink water in 30 minutes", "how long is left", "add 5 minutes to the timer", "change the timer to 20 minutes", "rename the timer to pasta", "snooze", "cancel the timer"
 - **Notes & to-dos:** "note that the wifi code changed", "add buy milk to my to-do list", "what are my to-dos", "mark buy milk done" (also finds notes), "what are my notes", "read my last note", "export my notes", "summarize my notes"
+- **Web answers (when switched on):** "what's the weather in Pune", "what's the latest news", "look up ..."
 - **Routines:** "run study mode", "start my study routine", "switch off study mode" (puts volume and brightness back), "what routines do I have"
 - **Status:** "system status", "cpu usage", "check battery and ram usage"
 - **Compound / open-ended:** routed to Vertex AI with the last 4 text exchanges (2-minute idle expiry, RAM only)
