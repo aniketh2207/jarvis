@@ -350,6 +350,19 @@ class JarvisRepository:
             (done_at or _utc_now_iso(), note_id),
         )
 
+    def change_note(self, note_id: int, text: str) -> None:
+        self._write("UPDATE notes SET text = ? WHERE id = ?", (text, note_id))
+
+    def delete_note(self, note_id: int) -> None:
+        self._write("DELETE FROM notes WHERE id = ?", (note_id,))
+
+    def restore_note(self, row: dict[str, Any]) -> None:
+        """Put a note back exactly as it was, whether it was changed or deleted since."""
+        self._write(
+            "INSERT OR REPLACE INTO notes (id, kind, text, created_at, done_at) VALUES (?, ?, ?, ?, ?)",
+            tuple(row[column] for column in ("id", "kind", "text", "created_at", "done_at")),
+        )
+
     def delete_old_notes(self, retention_days: int, *, now: datetime | None = None) -> int:
         """Delete old notes and finished to-dos; 0 days keeps everything. Open to-dos stay."""
         if retention_days <= 0:

@@ -363,3 +363,156 @@ def test_note_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NOTES_RETENTION_DAYS", "-1")
     with pytest.raises(ValueError, match="NOTES_RETENTION_DAYS"):
         load_settings(env_path=tmp_path / "none.env")
+
+
+def _texts(jarvis: _Jarvis, kind: str = "note") -> list[str]:
+    return [row["text"] for row in jarvis.repo.list_notes(kind)]
+
+
+def test_deleting_reads_the_note_back_and_waits_for_a_yes(jarvis: _Jarvis) -> None:
+    jarvis.repo.add_note("note", "Visit the bank at 3 p.m.")
+    jarvis.repo.add_note("note", "The locker is upstairs")
+    question = "Delete this note, sir? Visit the bank at 3 p.m. Yes or no."
+    assert jarvis.say("Delete the bank note") == question
+    assert len(_texts(jarvis)) == 2
+    assert jarvis.say("no") == "Cancelled, sir."
+    assert len(_texts(jarvis)) == 2
+
+    jarvis.say("Delete the bank note")
+    assert jarvis.say("what") == f"Sorry, I didn't catch that. {question}"
+    assert jarvis.say("yes").startswith("Deleted, sir.")
+    assert _texts(jarvis) == ["The locker is upstairs"]
+    deleted = jarvis.repo.list_recent_tool_calls(1)[0]
+    assert (deleted["action"], deleted["risk"], deleted["confirmed"]) == ("delete", "destructive", 1)
+
+    assert jarvis.say("undo that").startswith("Undone, sir.")
+    assert _texts(jarvis) == ["Visit the bank at 3 p.m.", "The locker is upstairs"]
+    assert jarvis.sent == []
+    jarvis.say("what is the capital of France")
+    assert "bank" not in str(jarvis.sent) + str(jarvis.repo.list_recent_interactions(50))
+
+
+@pytest.mark.parametrize("heard_by", ["summarize my notes", "what are my notes"])
+@pytest.mark.parametrize("yes", ["yes", "delete them"])
+def test_those_notes_are_the_ones_just_mentioned(jarvis: _Jarvis, heard_by: str, yes: str) -> None:
+    jarvis.repo.add_note("note", "bank at 3")
+    jarvis.repo.add_note("note", "locker upstairs")
+    jarvis.say(heard_by)
+    question = jarvis.say("Remove those two notes from my list,")
+    assert question == "Delete these 2 notes, sir? locker upstairs. bank at 3. Yes or no." or (
+        question == "Delete these 2 notes, sir? bank at 3. locker upstairs. Yes or no."
+    )
+    jarvis.say(yes)
+    assert _texts(jarvis) == []
+    jarvis.say("bring them back")
+    assert len(_texts(jarvis)) == 2
+
+
+def test_a_wrong_count_or_nothing_mentioned_deletes_nothing(jarvis: _Jarvis) -> None:
+    for text in ("one thing", "another thing", "a last thing"):
+        jarvis.repo.add_note("note", text)
+    assert "couldn't find" in jarvis.say("delete those two notes")
+    jarvis.say("what are my notes")
+    assert "couldn't find" in jarvis.say("delete those two notes")
+    assert jarvis.router.confirmation_gate.get_active() is None
+
+
+def test_delete_it_is_left_alone_when_no_note_was_mentioned(jarvis: _Jarvis) -> None:
+    jarvis.repo.add_note("note", "bank at 3")
+    assert jarvis.router.route("delete it") is None
+    assert jarvis.router.confirmation_gate.get_active() is None
+
+
+@pytest.mark.parametrize(
+    ("spoken", "deleted"),
+    [
+        ("delete note 1", ["Italian dinner"]),
+        ("delete my last note", ["Italian dinner"]),
+        ("delete the second note", ["Italian lunch"]),
+        ("delete the last two notes", ["Italian dinner", "Italian lunch"]),
+        ("remove the note about the bank", ["bank at 3"]),
+        ("delete all my notes", ["Italian dinner", "Italian lunch", "bank at 3"]),
+    ],
+)
+def test_ways_to_pick_what_to_delete(jarvis: _Jarvis, spoken: str, deleted: list[str]) -> None:
+    before = ["bank at 3", "Italian lunch", "Italian dinner"]
+    for text in before:
+        jarvis.repo.add_note("note", text)
+    jarvis.say(spoken)
+    jarvis.say("yes")
+    assert set(_texts(jarvis)) == set(before) - set(deleted)
+
+
+def test_several_matches_ask_which_one_and_then_for_a_yes(jarvis: _Jarvis) -> None:
+    jarvis.repo.add_note("note", "Italian lunch")
+    jarvis.repo.add_note("note", "Italian dinner")
+    assert jarvis.say("delete the Italian note").endswith("Which one?")
+    assert jarvis.say("the second one").startswith("Delete this note, sir? Italian lunch.")
+    jarvis.say("yes")
+    assert _texts(jarvis) == ["Italian dinner"]
+
+
+def test_deleting_all_includes_finished_ones_and_leaves_todos(jarvis: _Jarvis) -> None:
+    jarvis.repo.add_note("note", "old")
+    jarvis.repo.add_note("note", "new")
+    jarvis.repo.add_note("todo", "buy milk")
+    jarvis.repo.complete_note(1)
+    assert "2 in total, including finished ones" in jarvis.say("delete all my notes")
+    jarvis.say("yes")
+    assert jarvis.repo.list_notes("note", include_done=True) == []
+    assert _texts(jarvis, "todo") == ["buy milk"]
+    assert jarvis.say("delete all my notes") == "You have no notes, sir."
+
+
+@pytest.mark.parametrize(
+    ("spoken", "becomes"),
+    [
+        ("change the bank note to 4 pm", "Visit the bank at 4 pm with ID"),
+        ("change 3 pm to 4 pm in the bank note", "Visit the bank at 4 pm with ID"),
+        ("change the bank note from 3 pm to 4 pm", "Visit the bank at 4 pm with ID"),
+        ("change the time to 4 pm in the bank note", "Visit the bank at 4 pm with ID"),
+        ("change the bank note to call the bank instead", "call the bank instead"),
+        ("add bring cash to the bank note", "Visit the bank at 3 p.m. with ID, bring cash"),
+    ],
+)
+def test_editing_says_the_new_text_and_can_be_undone(
+    jarvis: _Jarvis, spoken: str, becomes: str
+) -> None:
+    original = "Visit the bank at 3 p.m. with ID"
+    jarvis.repo.add_note("note", original)
+    assert jarvis.say(spoken) == f"Changed, sir. It now says: {becomes}"
+    assert _texts(jarvis) == [becomes]
+    jarvis.say("undo that")
+    assert _texts(jarvis) == [original]
+    assert "no recent note change" in jarvis.say("undo that")
+
+
+def test_editing_asks_for_what_is_missing(jarvis: _Jarvis) -> None:
+    jarvis.repo.add_note("note", "bank at 3")
+    assert jarvis.say("edit the bank note") == "What should it say, sir?"
+    assert jarvis.say("Bank at 5.") == "Changed, sir. It now says: Bank at 5"
+    assert "couldn't find those words" in jarvis.say("change Monday to Friday in the bank note")
+    assert _texts(jarvis) == ["Bank at 5"]
+
+
+def test_undo_covers_adding_and_marking_done_but_expires(
+    jarvis: _Jarvis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jarvis.say("add buy milk to my to-do list")
+    jarvis.say("mark buy milk done")
+    jarvis.say("undo that")
+    assert _texts(jarvis, "todo") == ["buy milk"]
+    jarvis.say("add buy eggs to my to-do list")
+    jarvis.say("undo that")
+    assert _texts(jarvis, "todo") == ["buy milk"]
+    jarvis.say("mark buy milk done")
+    monkeypatch.setattr("backend.system_tools.notes.UNDO_SECONDS", -1)
+    assert "no recent note change" in jarvis.say("undo that")
+
+
+def test_the_model_cannot_change_or_delete_notes(jarvis: _Jarvis) -> None:
+    jarvis.repo.add_note("note", SECRET)
+    for op in ("edit", "append", "delete", "undo"):
+        result = jarvis.executor.execute("write_note", {"operation": op, "text": "locker"})
+        assert result["status"] == "error" and "Zebra" not in str(result)
+    assert _texts(jarvis) == [SECRET]

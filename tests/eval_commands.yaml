@@ -78,6 +78,11 @@ cases:
     - {say: "What are my notes?", tool: notes, action: list_notes}
     - {say: "Mark buy milk as done", tool: notes, action: complete_todo, args: {text: buy milk}}
     - {say: "Read my last note", tool: notes, action: read_last}
+    - {say: "Delete the made-up note", tool: notes, action: delete, asks: true}
+    - {say: "Remove my last note.", tool: notes, action: delete, asks: true}
+    - {say: "Change my last note to call Priya", tool: notes, action: edit, args: {text: last, kind: note, new_text: call Priya}}
+    - {say: "Add bring cash to my last note", tool: notes, action: append, args: {text: last, kind: note, new_text: bring cash}}
+    - {say: "Undo that.", tool: notes, action: undo}
     - {say: "Summarize my notes.", route: model}
 
   routines:

@@ -56,7 +56,7 @@ def answer_question(
 def _choose(question: Question, reply: str) -> list[Choice]:
     choices = list(question.choices)
     text = _LEAD_IN.sub("", reply)
-    things = r"(?:timer|alarm|reminder|to do)s?"
+    things = r"(?:timer|alarm|reminder|to do|todo|note)s?"
     them = rf"(?: of)?(?: (?:them|the|my|those|these))*(?: {things})?"
     # "both", "both of them", "both stop both the timers"
     if re.fullmatch(rf"all{them}|everything|all (?:2|3|4)", text):
