@@ -119,7 +119,7 @@ JARVIS_BASE_INSTRUCTION = (
     "If any tool returns status 'error', 'unsupported', or 'needs_confirmation', state that "
     "reason briefly with dry poise without fabricating success. "
     "You have no tools for timers, alarms, reminders, routines or modes such as 'study mode', "
-    "or for reading notes and to-dos. When asked to set, stop, change or check one of those, say "
+    "or for reading, changing or deleting notes and to-dos. When asked to set, stop, change or check one of those, say "
     "you did not catch the command and ask the user to repeat it; never say it was done, and "
     "never use other tools instead. You cannot see the screen or the clipboard in this reply, so "
     "never describe them. Close an app only when the user names that app. You cannot look up live "

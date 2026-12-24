@@ -35,7 +35,14 @@ from backend.system_tools.clipboard import (
 )
 from backend.system_tools.contracts import ConfirmationGate, PendingConfirmation, make_result
 from backend.system_tools.media_focus import control_media_focus
-from backend.system_tools.notes import NoteCommand, notes_for_summary, run_note_command
+from backend.system_tools.notes import (
+    NoteCommand,
+    NoteMemory,
+    choose_to_delete,
+    delete_notes,
+    notes_for_summary,
+    run_note_command,
+)
 from backend.system_tools.performance import get_performance_status
 from backend.system_tools.questions import Question, take_question
 from backend.system_tools.risk import ToolRunner
@@ -79,6 +86,8 @@ _CONFIRM_WORDS = frozenset({
     "go ahead",
     "close it",
 })
+
+_CONFIRM_DELETE_WORDS = frozenset({"delete it", "delete them", "remove it", "remove them"})
 
 _REJECT_WORDS = frozenset({
     "no",
@@ -182,6 +191,7 @@ class FastPathRouter:
         self.web_daily_cap = web_daily_cap
         self._last_web_question: float | None = None
         self._play_requested = False
+        self._note_memory = NoteMemory()
         self.screen_questions = screen_questions
         self._may_look_at_screen = False  # Asked once each time Jarvis is started
         self._private: PrivateContext | None = None
@@ -454,6 +464,8 @@ class FastPathRouter:
         if pending.tool_name == "screen":
             self._may_look_at_screen = True
             return self._capture_screen(pending.kwargs["area"], pending.kwargs["question"])
+        if pending.tool_name == "notes":
+            return delete_notes(self.repository, pending.kwargs["ids"], self._note_memory)
         return make_result(
             "error",
             pending.action,
@@ -481,6 +493,7 @@ class FastPathRouter:
         is_confirm = normalized in _CONFIRM_WORDS and (
             normalized != "close it" or pending.action == "app_close"
         )
+        is_confirm = is_confirm or self._is_yes_to_delete(normalized)
         if is_confirm:
             self._reprompted_pending = None
             res = self.runner.run_confirmed(lambda: self._execute_pending(pending))
@@ -575,6 +588,7 @@ class FastPathRouter:
                         },
                     ),
                     latency_ms=(time.perf_counter() - t0) * 1000.0,
+                    private=pending.tool_name == "notes",
                 ),
             )
 
@@ -593,7 +607,9 @@ class FastPathRouter:
         """Handle notes locally; a summary of existing notes is left to the model."""
         t0 = time.perf_counter()
         command = parse_note_command(raw_transcript)
-        if command is None:
+        if command is None or self._is_yes_to_delete(normalize_transcript(raw_transcript)):
+            return None
+        if command.action == "delete" and command.is_vague and not self._note_memory.spoken_ids:
             return None
         if command.action == "summarize":
             if notes_for_summary(self.repository):
@@ -609,11 +625,39 @@ class FastPathRouter:
         )
 
     def _notes(self, command: NoteCommand) -> dict[str, Any]:
+        if command.action == "delete":
+            return self._delete_notes(command)
         return self.runner.run(
             "notes",
             command.action,
-            lambda: run_note_command(self.repository, command, export_dir=self.notes_export_dir),
+            lambda: run_note_command(
+                self.repository,
+                command,
+                export_dir=self.notes_export_dir,
+                memory=self._note_memory,
+            ),
         )
+
+    def _delete_notes(self, command: NoteCommand) -> dict[str, Any]:
+        """Read back what would be deleted and wait for a yes."""
+        rows, reply = choose_to_delete(self.repository, command, self._note_memory)
+        if not rows:
+            return reply
+        ids = tuple(row["id"] for row in rows)
+        result = self.runner.run(
+            "notes",
+            "delete",
+            lambda: delete_notes(self.repository, ids, self._note_memory),
+            pending_action="note_delete",
+            pending_kwargs={"ids": ids},
+            prompt=reply["message"],
+        )
+        return self._shorten_confirmation_prompt(result)
+
+    def _is_yes_to_delete(self, normalized: str) -> bool:
+        pending = self.confirmation_gate.get_active()
+        asked = pending is not None and pending.action == "note_delete"
+        return asked and normalized in _CONFIRM_DELETE_WORDS
 
     def _timers(self, command: TimerCommand) -> dict[str, Any]:
         return self.runner.run(
@@ -656,7 +700,7 @@ class FastPathRouter:
         command = parse_note_command(raw_transcript)
         if command is None or command.action != "summarize":
             return None
-        text = notes_for_summary(self.repository)
+        text = notes_for_summary(self.repository, self._note_memory)
         self.runner.run(
             "notes", "summarize", lambda: make_result("ok", "notes_summary", "Notes shared.")
         )
@@ -711,7 +755,9 @@ class FastPathRouter:
             if self._private is not None:
                 return None
         if match is None and wants_text:
-            command = replace(asked.question.command, text=raw_transcript.strip(" .,"))
+            said = raw_transcript.strip(" .,")
+            changing = asked.question.command.action in ("edit", "append")
+            command = replace(asked.question.command, **{"new_text" if changing else "text": said})
             match = self._reply(asked, self._notes(command))
         if match is None and not asked.asked_again and len(normalized.split()) <= 3:
             self._open_question = replace(asked, asked_at=time.monotonic(), asked_again=True)
@@ -743,8 +789,10 @@ class FastPathRouter:
             return None
 
         # Notes may contain any words, so they are matched first; one also drops a pending question
+        waiting = self.confirmation_gate.get_active()
         if (note_match := self._match_notes(raw_transcript)) is not None:
-            self.cancel_pending(reason="other_command")
+            if waiting is not None:  # Deleting a note asks a new question, which must stay
+                self._drop_if_waiting(waiting)
             return note_match
 
         # Check active confirmation gate first (applies strictly to the direct reply)

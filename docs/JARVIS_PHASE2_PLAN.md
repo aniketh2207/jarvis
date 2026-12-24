@@ -92,7 +92,7 @@ P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10. Do P1 before adding more tools.
 ## P12. Edit, delete and undo notes
 > Delete notes and to-dos by words, number or "those two", always after a yes. Edit them, add to them, and undo the last change. All local.
 
-**Result:**
+**Result:** Done on 2026-12-24 (`backend/router/note_commands.py`, `backend/system_tools/notes.py`). Notes and to-dos can be picked by words, number, "last", or "those two" right after Jarvis read them out or summarized them. Deleting reads them back and waits for a yes; several matches ask "which one?" first. "Change the bank note to 4 pm" changes only the time when the note has exactly one, and otherwise replaces the text; Jarvis says the new text aloud. "Undo that" reverses the last add, edit, done mark or delete for five minutes, from a copy kept in memory only. The model still cannot read, change or delete notes. Not verified: by voice.
 
 ## P13. Screen follow-up questions
 > Keep the last picture in memory for about two minutes, so "what does the second line say?" works without a new one. Add "copy that error", which puts text from the screen on the clipboard.
