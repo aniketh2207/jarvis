@@ -138,7 +138,7 @@ The HUD window intentionally uses `focus: false` and `WS_EX_NOACTIVATE` so it ne
 - While Jarvis is listening, thinking or speaking, every app making sound is muted and players that support Windows media controls are paused (others, such as VLC, keep playing silently). This includes calls. Both are undone on standby. Muted apps are listed in `data/muted_apps.json` for that moment so they can be unmuted after a crash.
 - Your saved location stays in the local database. It is sent to Google only with a web question that needs it, such as "what's the weather".
 - Notes and to-dos stay in the local database and out of the command history. The AI model sees them only when you say "summarize my notes". Reading them aloud sends those words to Google Cloud Text-to-Speech.
-- "What's on my screen?" sends one picture to the AI model, only when you ask. It is never saved, and the HUD bar turns red while it is in use.
+- "What's on my screen?" sends one picture to the AI model, only when you ask. It is never saved, and a red label under the HUD shows while it is in use.
 - The clipboard is read only when you ask. Text that looks like a password, key or card number is refused, but a simple password can be missed.
 - Tool calls are logged to the `tool_audit` table (tool, action, risk, confirmed, status) with no transcript text.
 - Old transcript text is redacted after `TRANSCRIPT_RETENTION_DAYS` without deleting rows needed for cost accounting.

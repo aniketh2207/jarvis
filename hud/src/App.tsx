@@ -5,9 +5,11 @@ import {
   DrawerRecentItem,
   DrawerTelemetry,
   HudDrawer,
+  formatLatency,
+  routeLabel,
 } from "./components/HudDrawer";
+import { CoreGauges, JarvisCore, OrbState } from "./components/JarvisCore";
 import { TimerItem, TimerPill, useNow } from "./components/TimerPill";
-import { OrbState, UltronJarvisSphere } from "./components/UltronJarvisSphere";
 
 interface StateEvent {
   type: "state";
@@ -73,25 +75,25 @@ const MAX_HUD_SCALE = 1.8;
 const clampHudScale = (s: number) =>
   Math.round(Math.min(MAX_HUD_SCALE, Math.max(MIN_HUD_SCALE, s)) * 100) / 100;
 
-const STATE_LABELS: Record<OrbState, string> = {
-  idle: "STANDBY",
-  listening: "LISTENING",
-  thinking: "ANALYZING",
-  speaking: "SPEAKING",
-  error: "BREACH // ERR",
-};
-
 const PRIVATE_USE_LABELS: Record<Exclude<PrivateUse, "">, string> = {
-  screen: "SCREEN > CLOUD",
-  clipboard: "CLIPBOARD > CLOUD",
+  screen: "Screen > cloud",
+  clipboard: "Clipboard > cloud",
 };
 
-const TOAST_BADGES: Record<ToastEvent["status"], string> = {
-  ok: "EXEC",
-  error: "FAULT",
-  unsupported: "RESTRICTED",
-  needs_confirmation: "CONFIRM",
+const REPLY_TITLES: Record<ToastEvent["status"], string> = {
+  ok: "Reply",
+  error: "Something went wrong",
+  unsupported: "Can't do that",
+  needs_confirmation: "Say yes or no",
 };
+
+/** Where the answer came from, how long it took and what it cost, e.g. "Cloud, 1.2 s, ₹0.0040". */
+function replyDetails(toast: ToastEvent): string {
+  if (!toast.latency_ms) return "";
+  const parts = [routeLabel(toast.route ?? ""), formatLatency(toast.latency_ms)];
+  if (toast.cost_inr) parts.push(`₹${toast.cost_inr.toFixed(4)}`);
+  return parts.join(", ");
+}
 
 export default function App() {
   const [orbState, setOrbState] = useState<OrbState>("idle");
@@ -114,7 +116,6 @@ export default function App() {
   const wsRef = useRef<WebSocket | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const sphereZoneRef = useRef<HTMLDivElement | null>(null);
-  const metaBarRef = useRef<HTMLDivElement | null>(null);
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const timerPillRef = useRef<HTMLButtonElement | null>(null);
 
@@ -128,16 +129,6 @@ export default function App() {
         width: r.width,
         height: r.height,
         circle: true,
-      });
-    }
-    if (metaBarRef.current) {
-      const r = metaBarRef.current.getBoundingClientRect();
-      regions.push({
-        x: r.left,
-        y: r.top,
-        width: r.width,
-        height: r.height,
-        circle: false,
       });
     }
     if (timerPillRef.current) {
@@ -206,7 +197,7 @@ export default function App() {
       window.clearTimeout(id);
       window.removeEventListener("resize", syncInteractiveRegions);
     };
-  }, [expanded, settingsOpen, recent, actions, timers, toast, telemetry, privateUse, hudScale, syncInteractiveRegions]);
+  }, [expanded, settingsOpen, recent, actions, timers, toast, telemetry, hudScale, syncInteractiveRegions]);
 
   useEffect(() => {
     let closedByCleanup = false;
@@ -305,13 +296,20 @@ export default function App() {
 
   const effectiveState: OrbState = connected ? orbState : "idle";
   const privateLabel = connected && privateUse ? PRIVATE_USE_LABELS[privateUse] : null;
-  const statusLabel = privateLabel ?? (connected ? STATE_LABELS[effectiveState] : "OFFLINE");
+  // Old numbers would look live, so the gauges go dark while the daemon is away
+  const gauges: CoreGauges | null =
+    connected && telemetry
+      ? {
+          cpu: telemetry.cpu_percent,
+          ram: telemetry.ram_percent,
+          vram: telemetry.vram_percent ?? null,
+        }
+      : null;
   const spherePx = Math.round(BASE_SPHERE_SIZE * hudScale);
-  const scalePct = Math.round(hudScale * 100);
 
   return (
-    <div className={`ultron-hud state-${effectiveState}`}>
-      {/* Left floating glass channel: expandable diagnostics & ephemeral speech callout */}
+    <div className="jarvis-hud">
+      {/* Left side: the panel and the last reply, shown only when there is something to show */}
       <div className="holo-left">
         {expanded && (
           <HudDrawer
@@ -323,97 +321,60 @@ export default function App() {
             now={now}
             settingsOpen={settingsOpen}
             onToggleSettings={() => setSettingsOpen((v) => !v)}
+            onClose={() => setExpanded(false)}
+            sizePercent={Math.round(hudScale * 100)}
+            onResetSize={() => applyHudScale(1)}
+            onCloseHud={() => invoke("close_hud").catch(() => {})}
             onResetPosition={() => invoke("reset_hud_position").catch(() => {})}
           />
         )}
 
         {toast && (
-          <div className={`ultron-callout callout-${toast.status}`} role="status">
-            <div className="callout-head">
-              <span className={`callout-badge badge-${toast.status}`}>
-                {TOAST_BADGES[toast.status]}
-              </span>
-              <span className="callout-title">{toast.title}</span>
-              {typeof toast.latency_ms === "number" && toast.latency_ms > 0 && (
-                <span className="callout-meta">
-                  {toast.route === "local_fast_path" ? "FAST" : "VTX"} ·{" "}
-                  {Math.round(toast.latency_ms)}ms · ₹{(toast.cost_inr ?? 0).toFixed(4)}
-                </span>
-              )}
+          <div className={`holo-frame reply-frame reply-${toast.status}`} role="status">
+            <div className="holo-panel">
+              <div className="panel-title">{REPLY_TITLES[toast.status]}</div>
+              <div className="reply-text">{toast.message}</div>
+              {replyDetails(toast) && <div className="reply-details">{replyDetails(toast)}</div>}
             </div>
-            {toast.transcript && toast.transcript !== "[wake-only]" && (
-              <div className="callout-user">YOU // {toast.transcript}</div>
-            )}
-            <div className="callout-msg">{toast.message}</div>
           </div>
         )}
       </div>
 
-      {/* Right side: Pure floating 3D Age of Ultron Golden Neural Sphere */}
+      {(expanded || toast) && <div className="core-link" aria-hidden="true" />}
+
+      {/* Right side: the floating core */}
       <div className="holo-right" style={{ width: `${spherePx}px` }}>
         <div
           ref={sphereZoneRef}
-          className="sphere-zone"
+          className="core-zone"
           style={{ width: `${spherePx}px`, height: `${spherePx}px` }}
         >
-          <UltronJarvisSphere
+          <JarvisCore
             state={effectiveState}
             connected={connected}
             audioLevel={audioLevel}
+            gauges={gauges}
             logicalSize={spherePx}
             onEngageVoice={handleEngageVoice}
             onStartDrag={handleStartDrag}
             onResizeDelta={adjustHudScale}
+            onTogglePanel={() => setExpanded((v) => !v)}
           />
         </div>
 
-        <div ref={metaBarRef} className={`sphere-meta-bar ${privateLabel ? "private-use" : ""}`}>
-          <span className={`status-dot ${connected ? "on" : "off"}`} />
-          <span className="status-txt" role="status">{statusLabel}</span>
-          <div className="size-controls" role="group" aria-label="HUD Size">
-            <button
-              type="button"
-              className="micro-btn size-btn"
-              onClick={() => adjustHudScale(-0.1)}
-              disabled={hudScale <= MIN_HUD_SCALE}
-              title="Decrease HUD size (-10%)"
-            >
-              −
-            </button>
-            <button
-              type="button"
-              className="micro-btn size-readout"
-              onClick={() => applyHudScale(1.0)}
-              title="Reset HUD size to 100%"
-            >
-              {scalePct}%
-            </button>
-            <button
-              type="button"
-              className="micro-btn size-btn"
-              onClick={() => adjustHudScale(0.1)}
-              disabled={hudScale >= MAX_HUD_SCALE}
-              title="Increase HUD size (+10%)"
-            >
-              +
-            </button>
-          </div>
-          <button
-            type="button"
-            className="micro-btn"
-            onClick={() => setExpanded((v) => !v)}
-            title="Toggle J.A.R.V.I.S. Telemetry"
-          >
-            {expanded ? "HIDE" : "DIAG"}
-          </button>
+        <div className="below-core">
+          {privateLabel && (
+            <div className="private-label" role="alert">
+              {privateLabel}
+            </div>
+          )}
+          <TimerPill
+            pillRef={timerPillRef}
+            timers={timers}
+            now={now}
+            onDismiss={handleDismissTimers}
+          />
         </div>
-
-        <TimerPill
-          pillRef={timerPillRef}
-          timers={timers}
-          now={now}
-          onDismiss={handleDismissTimers}
-        />
       </div>
     </div>
   );
