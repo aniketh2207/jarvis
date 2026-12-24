@@ -120,6 +120,7 @@ class Settings:
     notes_retention_days: int = 0
     web_answers: bool = False
     web_daily_cap: int = 20
+    screen_questions: bool = True
 
 
 def load_settings(env_path: Path | None = None) -> Settings:
@@ -252,4 +253,5 @@ def load_settings(env_path: Path | None = None) -> Settings:
         notes_retention_days=notes_retention_days,
         web_answers=_parse_bool("WEB_ANSWERS", default="false"),
         web_daily_cap=web_daily_cap,
+        screen_questions=_parse_bool("SCREEN_QUESTIONS", default="true"),
     )

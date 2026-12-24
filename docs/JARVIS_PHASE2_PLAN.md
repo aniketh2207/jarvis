@@ -72,7 +72,7 @@ P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10. Do P1 before adding more tools.
 ## P8. "What's on my screen?"
 > Add a tool that captures the active window or screen only when I ask ("what's on my screen", "explain this error"). Show a clear HUD indicator while capturing, send the image to the model, never write it to disk, and exclude it from conversation memory. Downscale to keep cost low. Add a setting to disable it and a confirmation the first time per session.
 
-**Result:** _not done_
+**Result:** Done on 2026-12-24. "What's on my screen" sends the monitor in use, and "explain this error" sends the active window (`backend/system_tools/screen.py`, `backend/router/screen_questions.py`). Jarvis asks before the first picture after each start; `SCREEN_QUESTIONS=false` switches it off. The picture is shrunk to at most 1,600 pixels, kept in memory only, and neither it nor the answer goes into conversation memory. The HUD bar turns red and shows "SCREEN > CLOUD" from before the picture is taken until the reply ends. No new packages. A real request with a made-up error picture was answered correctly for about 0.04 rupees; real captures worked at about 80 ms, but no picture of the user's screen was sent or viewed. Not verified: by voice, with several monitors, and the indicator in the desktop HUD.
 
 ## P9. Clipboard actions
 > Add "summarize my clipboard", "read my clipboard" and "rewrite my clipboard more formally". Only read the clipboard on request, truncate to a safe length, and show on the HUD that the clipboard was sent to the cloud model. If it looks like a password or key, refuse and say why.

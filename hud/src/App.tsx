@@ -14,6 +14,15 @@ interface StateEvent {
   state: OrbState;
   detail?: string;
   timestamp?: string;
+  private_use?: PrivateUse;
+}
+
+/** What Jarvis is taking from this PC right now, or "" for nothing. */
+type PrivateUse = "" | "screen" | "clipboard";
+
+interface PrivateUseEvent {
+  type: "private_use";
+  what: PrivateUse;
 }
 
 interface AudioLevelEvent {
@@ -72,6 +81,11 @@ const STATE_LABELS: Record<OrbState, string> = {
   error: "BREACH // ERR",
 };
 
+const PRIVATE_USE_LABELS: Record<Exclude<PrivateUse, "">, string> = {
+  screen: "SCREEN > CLOUD",
+  clipboard: "CLIPBOARD > CLOUD",
+};
+
 const TOAST_BADGES: Record<ToastEvent["status"], string> = {
   ok: "EXEC",
   error: "FAULT",
@@ -82,6 +96,7 @@ const TOAST_BADGES: Record<ToastEvent["status"], string> = {
 export default function App() {
   const [orbState, setOrbState] = useState<OrbState>("idle");
   const [connected, setConnected] = useState(false);
+  const [privateUse, setPrivateUse] = useState<PrivateUse>("");
   const [audioLevel, setAudioLevel] = useState(0);
   const [expanded, setExpanded] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -191,7 +206,7 @@ export default function App() {
       window.clearTimeout(id);
       window.removeEventListener("resize", syncInteractiveRegions);
     };
-  }, [expanded, settingsOpen, recent, actions, timers, toast, telemetry, hudScale, syncInteractiveRegions]);
+  }, [expanded, settingsOpen, recent, actions, timers, toast, telemetry, privateUse, hudScale, syncInteractiveRegions]);
 
   useEffect(() => {
     let closedByCleanup = false;
@@ -211,15 +226,19 @@ export default function App() {
           const payload = JSON.parse(event.data) as
             | StateEvent
             | AudioLevelEvent
+            | PrivateUseEvent
             | TelemetryEvent
             | ToastEvent
             | RecentEvent;
 
           if (payload.type === "state") {
             setOrbState(payload.state);
+            if (payload.private_use !== undefined) setPrivateUse(payload.private_use);
             if (payload.state === "idle" || payload.state === "thinking") {
               setAudioLevel(0);
             }
+          } else if (payload.type === "private_use") {
+            setPrivateUse(payload.what);
           } else if (payload.type === "audio_level") {
             setAudioLevel(payload.level);
           } else if (payload.type === "telemetry") {
@@ -285,7 +304,8 @@ export default function App() {
   };
 
   const effectiveState: OrbState = connected ? orbState : "idle";
-  const statusLabel = connected ? STATE_LABELS[effectiveState] : "OFFLINE";
+  const privateLabel = connected && privateUse ? PRIVATE_USE_LABELS[privateUse] : null;
+  const statusLabel = privateLabel ?? (connected ? STATE_LABELS[effectiveState] : "OFFLINE");
   const spherePx = Math.round(BASE_SPHERE_SIZE * hudScale);
   const scalePct = Math.round(hudScale * 100);
 
@@ -347,9 +367,9 @@ export default function App() {
           />
         </div>
 
-        <div ref={metaBarRef} className="sphere-meta-bar">
+        <div ref={metaBarRef} className={`sphere-meta-bar ${privateLabel ? "private-use" : ""}`}>
           <span className={`status-dot ${connected ? "on" : "off"}`} />
-          <span className="status-txt">{statusLabel}</span>
+          <span className="status-txt" role="status">{statusLabel}</span>
           <div className="size-controls" role="group" aria-label="HUD Size">
             <button
               type="button"

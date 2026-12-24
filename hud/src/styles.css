@@ -182,6 +182,21 @@ body,
   box-shadow: 0 0 8px #ff3b5c;
 }
 
+/* Something from this PC is being sent to the cloud */
+.sphere-meta-bar.private-use {
+  background: #b4232a;
+  border-color: #ff8a8a;
+}
+
+.private-use .status-dot.on {
+  background: #ffffff;
+  box-shadow: 0 0 8px #ffffff;
+}
+
+.private-use .status-txt {
+  color: #ffffff;
+}
+
 .status-txt {
   font-size: 9.5px;
   font-weight: 700;

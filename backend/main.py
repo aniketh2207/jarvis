@@ -299,22 +299,23 @@ def process_transcript(
 
     try:
         _emit_state(hud, "thinking", transcript)
-        notes_text = fast_path.notes_to_summarize(transcript) if fast_path is not None else None
+        private = fast_path.take_private_context(transcript) if fast_path is not None else None
+        question = (private.question if private is not None else None) or transcript
         reply_options: dict[str, Any] = {
             "interaction_id": interaction_id,
             "include_salutation": include_salutation,
         }
         streamed: StreamedReply | None = None
         asked_at = time.perf_counter()
-        if notes_text:
-            reply_options["private_context"] = notes_text
+        if private is not None:
+            reply_options["private_context"] = private
         elif fast_path is not None and fast_path.take_web_question(transcript):
             reply_options["use_web"] = True
         # Without tools it cannot act on the PC, so it can be spoken while it is being written
         if "private_context" in reply_options:
             streamed = StreamedReply(
                 lambda on_sentence: brain.generate_reply(
-                    transcript, on_sentence=on_sentence, **reply_options
+                    question, on_sentence=on_sentence, **reply_options
                 ),
                 timeout_s=brain.timeout_s + 5.0,
             )
@@ -366,7 +367,8 @@ def process_transcript(
         was_interrupted = bool(getattr(tts_res, "interrupted", False))
         response_latency_ms = stt_ms + reply_wait_ms + tts_res.first_audio_ms
         total_cost_inr = brain_resp.cost_inr + tts_res.cost_inr
-        tools_label = ",".join(brain_resp.tool_names) if brain_resp.tool_names else None
+        tool_names = brain_resp.tool_names or ((private.kind,) if private is not None else ())
+        tools_label = ",".join(tool_names) or None
 
         repo.update_interaction(
             interaction_id,
@@ -475,6 +477,9 @@ def process_transcript(
                     mic_stream.unmute_input()
         _emit_state(hud, "idle", "Standing by")
         return False
+    finally:
+        if hud is not None:
+            hud.emit_private_use("")
 
 
 DISMISSAL_PHRASES = frozenset({
@@ -1420,6 +1425,7 @@ def run_daemon(
     import uvicorn
 
     hud = HudEventBroadcaster()
+    fast_path.on_private_use = hud.emit_private_use
     app = create_daemon_app(broadcaster=hud, repository=repo, settings=settings)
 
     def _voice_worker() -> None:
@@ -1609,6 +1615,7 @@ def main(argv: list[str] | None = None) -> int:
         notes_export_dir=settings.notes_export_dir,
         routines=routines,
         web_daily_cap=settings.web_daily_cap if settings.web_answers else None,
+        screen_questions=settings.screen_questions,
     )
     tool_executor = ToolExecutor(
         repository=repo,
