@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::window::Color;
 use tauri::{
-    LogicalSize, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 
 const FULL_SCREEN_LABEL: &str = "full";
@@ -488,6 +488,8 @@ fn configure_windows_hud(window: &tauri::WebviewWindow, shared: &HudSharedState)
                     // Never takes the keyboard focus
                     unsafe { ShowWindow(hwnd as _, if step_aside { SW_HIDE } else { SW_SHOWNOACTIVATE }) };
                     stepped_aside = step_aside;
+                    // The page cannot tell that it is hidden and would keep drawing
+                    let _ = win_clone.emit_to("main", "hud-hidden", step_aside);
                 }
                 if stepped_aside {
                     continue;

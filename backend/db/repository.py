@@ -684,6 +684,68 @@ class JarvisRepository:
             }
         return times
 
+    def get_today_summary(
+        self, *, tz: tzinfo | None = None, now: datetime | None = None
+    ) -> dict[str, Any]:
+        """Return the commands and spending of the local calendar day, for the HUD."""
+        local_tz = tz or datetime.now().astimezone().tzinfo or timezone.utc
+        current = now.astimezone(local_tz) if now is not None else datetime.now(local_tz)
+        day_start, day_end = _local_day_bounds_utc(tz=local_tz, now=current)
+        week_start, _ = _local_day_bounds_utc(tz=local_tz, now=current - timedelta(days=7))
+
+        counts = self._read(
+            """
+            SELECT COUNT(*) AS commands,
+                   COALESCE(SUM(status = 'ok'), 0) AS ok,
+                   COALESCE(SUM(status IN ('error', 'unsupported')), 0) AS failed
+            FROM interactions
+            WHERE timestamp >= ? AND timestamp < ?
+              AND raw_transcript NOT IN ('[wake-only]', '[timer]', '[alert]')
+            """,
+            (day_start, day_end),
+        )[0]
+
+        def local_time(row: dict[str, Any]) -> datetime:
+            return datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).astimezone(local_tz)
+
+        spent = {"ai": 0.0, "web": 0.0, "voice": 0.0}
+        by_hour = [0.0] * (current.hour + 1)
+        earlier_days: dict[Any, float] = {}
+        for row in self._read(
+            """
+            SELECT timestamp, service, web_request, cost_inr FROM cost_ledger
+            WHERE timestamp >= ? AND timestamp < ?
+            """,
+            (week_start, day_end),
+        ):
+            when, cost = local_time(row), float(row["cost_inr"])
+            if when.date() != current.date():
+                earlier_days[when.date()] = earlier_days.get(when.date(), 0.0) + cost
+                continue
+            kind = "voice" if row["service"] == "cloud_tts" else "web" if row["web_request"] else "ai"
+            spent[kind] += cost
+            by_hour[min(when.hour, current.hour)] += cost
+
+        total = 0.0
+        running_total = []
+        for cost in by_hour:
+            total += cost
+            running_total.append(round(total, 4))
+        return {
+            "commands": int(counts["commands"]),
+            "ok": int(counts["ok"]),
+            "failed": int(counts["failed"]),
+            "cost_inr": round(total, 4),
+            "ai_cost_inr": round(spent["ai"], 4),
+            "web_cost_inr": round(spent["web"], 4),
+            "voice_cost_inr": round(spent["voice"], 4),
+            # Over the days of the past week on which Jarvis was used; None when there were none
+            "average_cost_inr": (
+                round(sum(earlier_days.values()) / len(earlier_days), 4) if earlier_days else None
+            ),
+            "cost_by_hour_inr": running_total,
+        }
+
     def get_monthly_summary(
         self,
         year_month: str | None = None,

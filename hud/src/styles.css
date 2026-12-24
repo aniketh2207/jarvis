@@ -1,13 +1,15 @@
 :root {
   color-scheme: dark;
-  font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
-  --cyan: #54dcf5;
-  --outline: #2f8298;
-  --divider: #17303c;
-  --panel: #091118;
+  font-family: "Bahnschrift", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  /* The palette sets these two; see palette.ts */
+  --accent: rgb(42 186 230);
+  --warning: rgb(255 180 84);
+  --panel: #071017;
+  --outline: color-mix(in srgb, var(--accent) 48%, var(--panel));
+  --divider: color-mix(in srgb, var(--accent) 17%, var(--panel));
+  --highlight: color-mix(in srgb, var(--accent) 24%, var(--panel));
   --text: #dcecf2;
   --text-dim: #8fa8b3;
-  --orange: #ffab52;
   --red-text: #ff7a86;
   --mono: "Cascadia Mono", "Consolas", monospace;
 }
@@ -67,7 +69,7 @@ body,
 }
 
 .jarvis-core-canvas:focus-visible {
-  outline: 2px solid var(--cyan);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
   border-radius: 50%;
 }
@@ -109,7 +111,7 @@ body,
   border-bottom: 1px solid var(--divider);
   font-size: 12px;
   font-weight: 600;
-  color: var(--cyan);
+  color: var(--accent);
 }
 
 /* Last reply */
@@ -138,12 +140,12 @@ body,
 
 .reply-needs_confirmation,
 .reply-unsupported {
-  background: #a86c2b;
+  background: color-mix(in srgb, var(--warning) 60%, var(--panel));
 }
 
 .reply-needs_confirmation .panel-title,
 .reply-unsupported .panel-title {
-  color: var(--orange);
+  color: var(--warning);
 }
 
 .reply-error {
@@ -197,7 +199,7 @@ body,
   font-size: 14px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: var(--orange);
+  color: var(--warning);
 }
 
 .timer-name {
@@ -218,20 +220,20 @@ body,
   bottom: 0;
   width: 100%;
   height: 2px;
-  background: var(--orange);
+  background: var(--warning);
   transform-origin: left;
   transition: transform 500ms linear;
 }
 
 .timer-pill.finished {
   cursor: pointer;
-  border-color: var(--orange);
+  border-color: var(--warning);
   animation: timerPulse 1.2s ease-in-out infinite alternate;
 }
 
 @keyframes timerPulse {
   to {
-    background: #5a3812;
+    background: color-mix(in srgb, var(--warning) 34%, var(--panel));
   }
 }
 
@@ -285,7 +287,7 @@ body,
 
 .panel-btn:hover,
 .panel-btn.active {
-  background: #123442;
+  background: var(--highlight);
 }
 
 .close-hud {
@@ -294,8 +296,30 @@ body,
 
 .panel-btn:focus-visible,
 .timer-pill:focus-visible {
-  outline: 2px solid var(--cyan);
+  outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+.palette-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.palette-picker .panel-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.palette-picker .selected {
+  border-color: var(--accent);
+  background: var(--highlight);
+}
+
+.palette-dot {
+  width: 10px;
+  height: 10px;
 }
 
 .latest-transcript {
@@ -324,15 +348,19 @@ body,
 }
 
 .tone-ok {
-  color: var(--cyan);
+  color: var(--accent);
 }
 
 .tone-warning {
-  color: var(--orange);
+  color: var(--warning);
 }
 
 .tone-error {
   color: var(--red-text);
+}
+
+.tone-dim {
+  color: var(--text-dim);
 }
 
 .drawer-empty {
@@ -369,7 +397,7 @@ body,
 
 .r-time {
   font-family: var(--mono);
-  color: var(--orange);
+  color: var(--warning);
 }
 
 .drawer-metrics {
@@ -404,7 +432,7 @@ body,
 .metric-bar > span {
   display: block;
   height: 100%;
-  background: var(--cyan);
+  background: var(--accent);
 }
 
 .drawer-settings {
@@ -447,44 +475,73 @@ body,
 
 /* Full-screen window. Sizes are in em so everything grows with the screen height */
 .full-screen {
+  position: relative;
   height: 100vh;
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  padding: 1em 1.4em;
-  gap: 1em;
-  font-size: clamp(12px, 1.5vh, 22px); /* FullScreen.tsx sizes the core from this */
+  font-size: clamp(12px, 1.62vh, 24px);
+  line-height: 1.35;
   color: var(--text);
-  background: #05080c;
+  background: #020408;
+}
+
+.tech-background canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.full-head,
+.full-body {
+  position: relative; /* Above the background */
 }
 
 .full-head {
   display: flex;
   align-items: center;
-  gap: 1em;
-  padding-bottom: 0.7em;
+  gap: 1.6em;
+  padding: 0.7em 2em;
+  white-space: nowrap;
   border-bottom: 1px solid var(--divider);
+  background: rgb(4 8 12 / 80%);
 }
 
 .full-name {
-  font-size: 1.3em;
+  font-size: 1.15em;
   font-weight: 600;
-  color: var(--cyan);
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+}
+
+.full-head .palette-picker {
+  flex-wrap: nowrap;
+  margin-left: auto;
 }
 
 .full-clock {
-  margin-left: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1.25;
   font-family: var(--mono);
-  font-size: 1.2em;
+  font-size: 1.1em;
+}
+
+.full-date {
+  font-size: max(11px, 0.68em);
+  color: var(--text-dim);
 }
 
 .full-body {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(15em, 1fr) minmax(0, 2fr) minmax(15em, 1fr);
+  grid-template-columns: minmax(17em, min(23em, 24vw)) minmax(0, 1fr) minmax(17em, min(23em, 24vw));
   grid-template-rows: minmax(0, 1fr);
-  gap: 1.4em;
+  gap: 1.3em;
+  padding: 1.3em 2em;
 }
 
 .full-side {
@@ -501,46 +558,112 @@ body,
   animation: none;
 }
 
+/* These scroll when the screen is short, instead of pushing others off it */
 .full-panel.can-shrink {
   flex-shrink: 1;
   min-height: 5em;
 }
 
+.full-panel.grows {
+  flex-grow: 1;
+}
+
 .full-panel > .holo-panel {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 0 0.7em;
+}
+
+.full-title {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8em;
+  padding: 0.55em 1.4em 0.5em 1em;
+  border-bottom: 1px solid var(--divider);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.full-tag {
+  min-width: 0;
+  padding: 0.1em 0.6em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: max(11px, 0.76em);
+  border: 1px solid currentColor;
+}
+
+.full-content {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  padding-top: 0.5em;
   scrollbar-width: thin;
   scrollbar-color: var(--outline) transparent;
 }
 
+.full-content > * {
+  padding-inline: 1em;
+}
+
+.full-content > .panel-btn {
+  margin: 0.3em 1em;
+  padding-inline: 0.7em;
+}
+
 .full-row {
   display: flex;
-  flex-wrap: wrap;
   align-items: baseline;
-  gap: 0 0.8em;
-  padding: 0.15em 0;
+  gap: 0.7em;
+  padding-block: 0.12em;
 }
 
-.full-row .metric-bar {
-  flex-basis: 100%;
+.full-highlight {
+  background: var(--divider);
 }
 
-.full-value {
-  font-variant-numeric: tabular-nums;
+.full-value,
+.full-time,
+.full-next,
+.full-extra,
+.full-kind {
+  font-family: var(--mono);
+  font-size: max(11px, 0.88em);
 }
 
-.full-alert {
-  margin-top: 0.4em;
+.full-time,
+.full-extra {
+  color: var(--text-dim);
 }
 
-.full-empty {
+.full-next {
+  text-align: right;
+  color: var(--accent);
+}
+
+.full-status {
+  min-width: 5em;
+  white-space: nowrap;
+}
+
+.full-extra {
+  min-width: 6em;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.full-subtitle {
+  margin-top: 0.6em;
   color: var(--text-dim);
 }
 
 .full-note {
-  padding: 0.15em 0;
-  line-height: 1.35;
+  margin-block: 0.12em;
   overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -548,41 +671,171 @@ body,
   overflow: hidden;
 }
 
+/* A bar cut into cells */
+.cell-bar {
+  position: relative;
+  height: 0.42em;
+  margin: 0.1em 1em 0.35em;
+  padding: 0;
+  background: var(--divider);
+  mask: linear-gradient(90deg, #000 calc(100% - 2px), transparent 0) 0 0 / calc(100% / 26) 100%;
+}
+
+.cell-fill,
+.cell-mark {
+  position: absolute;
+  inset: 0 auto 0 0;
+}
+
+.cell-fill {
+  background: var(--accent);
+}
+
+.cell-mark {
+  width: calc(100% / 26 - 2px);
+  background: color-mix(in srgb, var(--warning) 48%, var(--panel));
+}
+
+.full-big-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6em;
+}
+
+.full-big {
+  font-size: 2.1em;
+  line-height: 1.15;
+}
+
+.full-chart {
+  flex: 1;
+  align-self: center;
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  height: 2.6em;
+}
+
+.full-content > .full-chart {
+  height: 3.2em;
+}
+
+.chart-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.6;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-area {
+  fill: var(--divider);
+}
+
+.full-split {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.full-split > span {
+  display: flex;
+  flex-direction: column;
+}
+
+.full-split .tone-dim {
+  font-size: max(11px, 0.82em);
+}
+
 .full-center {
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 0.7em;
 }
 
-.full-screen .jarvis-core-canvas {
+.full-greeting {
+  margin: 0;
+  font-size: 2.4em;
+  font-weight: 400;
+  line-height: 1.2;
+}
+
+.full-summary {
+  font-size: 1.05em;
+  text-align: center;
+}
+
+/* Takes whatever height is left; FullScreen.tsx fits the core into it */
+.full-core {
+  flex: 1;
+  min-height: 0;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.full-core .jarvis-core-canvas {
   cursor: pointer;
 }
 
 .full-state {
-  font-size: 1.35em;
-  font-weight: 600;
-}
-
-.full-screen .panel-title,
-.full-screen .private-label {
-  font-size: 1em;
-}
-
-.full-screen .panel-btn,
-.full-screen .r-rt,
-.full-screen .reply-details {
-  font-size: max(11px, 0.92em);
-}
-
-.full-screen .reply-frame {
-  max-width: min(100%, 34em);
-}
-
-.full-screen .reply-text {
+  display: flex;
+  align-items: center;
+  gap: 0.9em;
+  height: 1.9em;
+  margin-bottom: 0.5em;
   font-size: 1.1em;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.full-state .private-label {
+  font-size: max(12px, 0.85em);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* A fixed height, so a new reply never moves the core */
+.full-waiting {
+  align-self: stretch;
+  height: min(13.4em, 24vh);
+}
+
+.full-kind {
+  flex-shrink: 0;
+  width: 4.4em;
+}
+
+.full-reply {
+  display: flex;
+  align-items: baseline;
+  gap: 0.7em;
+  margin-bottom: 0.3em;
+  padding-block: 0.4em;
+}
+
+.r-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.full-reply-text {
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.full-reply-details {
+  font-size: max(11px, 0.82em);
+  color: var(--text-dim);
+}
+
+.full-screen .panel-btn {
+  font-size: max(11px, 0.88em);
 }
 
 @keyframes holoFade {

@@ -1,9 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { HudDrawer } from "./components/HudDrawer";
 import { JarvisCore } from "./components/JarvisCore";
 import { ReplyBox } from "./components/ReplyBox";
 import { TimerPill, useNow } from "./components/TimerPill";
+import { pauseAnimations } from "./core/ticker";
+import { usePalette } from "./palette";
 import { useJarvisSocket } from "./useJarvisSocket";
 
 interface HudRegion {
@@ -22,8 +25,9 @@ const clampHudScale = (s: number) =>
   Math.round(Math.min(MAX_HUD_SCALE, Math.max(MIN_HUD_SCALE, s)) * 100) / 100;
 
 export default function App() {
-  const { connected, state, privateLabel, audioLevel, toast, showToast, telemetry, gauges, recent, actions, timers, send } =
+  const { connected, state, privateLabel, audioLevelRef, toast, showToast, telemetry, gauges, recent, actions, timers, send } =
     useJarvisSocket();
+  const palette = usePalette();
   const [expanded, setExpanded] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const now = useNow(timers.length > 0);
@@ -83,6 +87,15 @@ export default function App() {
         }
       })
       .catch(() => {});
+  }, []);
+
+  // lib.rs hides this window while full screen is in front, which the page itself cannot tell
+  useEffect(() => {
+    const listening = listen<boolean>("hud-hidden", (event) => pauseAnimations(event.payload));
+    listening.catch(() => {});
+    return () => {
+      listening.then((stop) => stop()).catch(() => {});
+    };
   }, []);
 
   const applyHudScale = useCallback((nextScale: number) => {
@@ -145,6 +158,8 @@ export default function App() {
             onToggleSettings={() => setSettingsOpen((v) => !v)}
             onClose={() => setExpanded(false)}
             onFullScreen={openFullScreen}
+            palette={palette.name}
+            onChoosePalette={palette.choose}
             sizePercent={Math.round(hudScale * 100)}
             onResetSize={() => applyHudScale(1)}
             onCloseHud={() => invoke("close_hud").catch(() => {})}
@@ -167,8 +182,9 @@ export default function App() {
           <JarvisCore
             state={state}
             connected={connected}
-            audioLevel={audioLevel}
+            audioLevelRef={audioLevelRef}
             gauges={gauges}
+            palette={palette.name}
             logicalSize={spherePx}
             onEngageVoice={() => send("trigger_listen")}
             onStartDrag={handleStartDrag}

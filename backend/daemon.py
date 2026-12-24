@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 RECENT_ACTIONS_LIMIT = 5
 HUD_NOTES_LIMIT = 5
+STARTED_AT = time.monotonic()
 
 HudState = Literal["idle", "listening", "thinking", "speaking", "error"]
 HUD_STATES = frozenset({"idle", "listening", "thinking", "speaking", "error"})
@@ -110,6 +111,8 @@ def _read_gpu_vram() -> dict[str, float | None]:
 def collect_live_telemetry(
     repository: JarvisRepository,
     settings: Settings,
+    *,
+    voice_alive: bool = False,
 ) -> dict[str, Any]:
     """Read non-blocking system metrics and cost telemetry for the Stark HUD."""
     cpu_pct = round(float(psutil.cpu_percent(interval=None)), 1)
@@ -155,6 +158,16 @@ def collect_live_telemetry(
         "web_today": repository.count_web_requests_today() if settings.web_answers else None,
         "web_daily_cap": settings.web_daily_cap,
         "reply_times": repository.get_reply_times(),
+        "today": repository.get_today_summary(),
+        "uptime_s": round(time.monotonic() - STARTED_AT),
+        # What Jarvis is set up to do; the HUD works out the wording
+        "abilities": {
+            "voice": voice_alive,
+            "ai": bool(settings.google_cloud_project),
+            "web": settings.web_answers,
+            "screen": settings.screen_questions,
+            "alerts": settings.spoken_alerts,
+        },
         "timestamp": _utc_now_iso(),
     }
 
@@ -360,6 +373,11 @@ def create_daemon_app(
 ) -> FastAPI:
     """Create the local FastAPI + WebSocket app consumed by the Tauri HUD."""
 
+    def live_telemetry() -> dict[str, Any]:
+        return collect_live_telemetry(
+            repository, settings, voice_alive=broadcaster.voice_loop_alive
+        )
+
     async def _telemetry_loop() -> None:
         # Prime psutil cpu_percent counter once
         psutil.cpu_percent(interval=None)
@@ -367,7 +385,7 @@ def create_daemon_app(
             await asyncio.sleep(2.5)
             if broadcaster.client_count() > 0:
                 try:
-                    snapshot = collect_live_telemetry(repository, settings)
+                    snapshot = live_telemetry()
                     await broadcaster._broadcast_async(snapshot)
                 except Exception as exc:
                     logger.debug("Telemetry broadcast error: %s", exc)
@@ -398,11 +416,10 @@ def create_daemon_app(
         lambda limit=3: repository.list_recent_interactions(limit=limit)
     )
 
-
     def hud_notes(kind: str) -> list[dict[str, Any]]:
         """Return the newest notes or open to-dos. They go only to the HUD on this PC."""
         rows = repository.list_notes(kind, newest_first=True, limit=HUD_NOTES_LIMIT)
-        return [{"id": row["id"], "text": row["text"]} for row in rows]
+        return [{key: row[key] for key in ("id", "text", "created_at")} for row in rows]
 
     def recent_extras() -> dict[str, Any]:
         return {
@@ -410,6 +427,7 @@ def create_daemon_app(
             "timers": timer_snapshot(repository),
             "notes": hud_notes("note"),
             "todos": hud_notes("todo"),
+            "open_todos": len(repository.list_notes("todo")),
         }
 
     broadcaster.set_extras_provider(recent_extras)
@@ -441,7 +459,7 @@ def create_daemon_app(
 
     @app.get("/telemetry")
     async def telemetry() -> dict[str, Any]:
-        return collect_live_telemetry(repository, settings)
+        return live_telemetry()
 
     @app.get("/recent")
     async def recent(limit: int = 6) -> list[dict[str, Any]]:
@@ -460,7 +478,7 @@ def create_daemon_app(
         try:
             await websocket.send_text(json.dumps(broadcaster.state_snapshot()))
             await websocket.send_text(
-                json.dumps(collect_live_telemetry(repository, settings))
+                json.dumps(live_telemetry())
             )
             await websocket.send_text(recent_message())
             while True:
@@ -490,7 +508,7 @@ def create_daemon_app(
                         )
                 elif msg_type == "request_telemetry":
                     await websocket.send_text(
-                        json.dumps(collect_live_telemetry(repository, settings))
+                        json.dumps(live_telemetry())
                     )
                 elif msg_type == "request_recent":
                     await websocket.send_text(recent_message())

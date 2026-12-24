@@ -36,6 +36,7 @@ type JarvisEvent =
       timers?: TimerItem[];
       notes?: NoteItem[];
       todos?: NoteItem[];
+      open_todos?: number;
     };
 
 const WS_URL = import.meta.env.VITE_JARVIS_WS_URL ?? "ws://127.0.0.1:8765/ws";
@@ -52,7 +53,7 @@ export function useJarvisSocket() {
   const [orbState, setOrbState] = useState<OrbState>("idle");
   const [connected, setConnected] = useState(false);
   const [privateUse, setPrivateUse] = useState<PrivateUse>("");
-  const [audioLevel, setAudioLevel] = useState(0);
+  const audioLevelRef = useRef(0);
   const [toast, setToast] = useState<Reply | null>(null);
   const [lastReply, setLastReply] = useState<Reply | null>(null);
   const [telemetry, setTelemetry] = useState<DrawerTelemetry | null>(null);
@@ -61,6 +62,7 @@ export function useJarvisSocket() {
   const [timers, setTimers] = useState<TimerItem[]>([]);
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [todos, setTodos] = useState<NoteItem[]>([]);
+  const [openTodos, setOpenTodos] = useState(0);
 
   const wsRef = useRef<WebSocket | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -89,12 +91,12 @@ export function useJarvisSocket() {
             setOrbState(payload.state);
             if (payload.private_use !== undefined) setPrivateUse(payload.private_use);
             if (payload.state === "idle" || payload.state === "thinking") {
-              setAudioLevel(0);
+              audioLevelRef.current = 0;
             }
           } else if (payload.type === "private_use") {
             setPrivateUse(payload.what);
           } else if (payload.type === "audio_level") {
-            setAudioLevel(payload.level);
+            audioLevelRef.current = payload.level;
           } else if (payload.type === "telemetry") {
             setTelemetry(payload);
           } else if (payload.type === "recent" && Array.isArray(payload.items)) {
@@ -103,6 +105,7 @@ export function useJarvisSocket() {
             setTimers(payload.timers ?? []);
             setNotes(payload.notes ?? []);
             setTodos(payload.todos ?? []);
+            setOpenTodos(payload.open_todos ?? payload.todos?.length ?? 0);
           } else if (payload.type === "toast") {
             showToast(payload);
             setLastReply(payload);
@@ -116,7 +119,7 @@ export function useJarvisSocket() {
         if (wsRef.current !== ws) return; // A newer connection has already taken over
         wsRef.current = null;
         setConnected(false);
-        setAudioLevel(0);
+        audioLevelRef.current = 0;
         setLastReply(null); // An unanswered question ends with the connection
         if (!closedByCleanup) {
           reconnectTimer = window.setTimeout(connect, 2000);
@@ -145,7 +148,8 @@ export function useJarvisSocket() {
     state: connected ? orbState : ("idle" as OrbState),
     /** Shown in red while something from this PC is being sent to the cloud. */
     privateLabel: connected && privateUse ? PRIVATE_USE_LABELS[privateUse] : null,
-    audioLevel,
+    /** Changes about 20 times a second, so it is not state: only the core reads it. */
+    audioLevelRef,
     /** The last reply for a few seconds. */
     toast,
     /** The last reply until the next one, so an open question stays up until it is settled. */
@@ -165,7 +169,9 @@ export function useJarvisSocket() {
     actions,
     timers,
     notes,
+    /** The newest open to-dos; `openTodos` counts all of them. */
     todos,
+    openTodos,
     send,
   };
 }

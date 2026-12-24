@@ -1,4 +1,6 @@
 import type { RefObject } from "react";
+import type { PaletteName } from "../palette";
+import { PalettePicker } from "./PalettePicker";
 import { TimerItem, timerText } from "./TimerPill";
 
 export interface DrawerTelemetry {
@@ -23,6 +25,22 @@ export interface DrawerTelemetry {
   web_today?: number | null; // null when web answers are switched off
   web_daily_cap?: number;
   reply_times?: { local: ReplyTimes; model: ReplyTimes };
+  today?: TodaySummary;
+  uptime_s?: number;
+  abilities?: { voice: boolean; ai: boolean; web: boolean; screen: boolean; alerts: boolean };
+}
+
+/** Commands and spending since midnight. */
+interface TodaySummary {
+  commands: number;
+  ok: number;
+  failed: number;
+  cost_inr: number;
+  ai_cost_inr: number;
+  web_cost_inr: number;
+  voice_cost_inr: number;
+  average_cost_inr: number | null;
+  cost_by_hour_inr: number[]; // Running total, one value for each hour so far
 }
 
 export interface ReplyTimes {
@@ -33,6 +51,7 @@ export interface ReplyTimes {
 
 export interface DrawerRecentItem {
   id: number;
+  timestamp?: string;
   raw_transcript: string;
   route: string;
   tool_name: string | null;
@@ -54,6 +73,7 @@ interface AlertItem {
   key: string;
   severity: "warning" | "error";
   label: string;
+  short: string;
 }
 
 export function buildAlerts(telemetry: DrawerTelemetry | null): AlertItem[] {
@@ -63,6 +83,7 @@ export function buildAlerts(telemetry: DrawerTelemetry | null): AlertItem[] {
     alerts.push({
       key: "disk",
       severity: "warning",
+      short: "Low disk",
       label: `Low disk space: ${telemetry.disk_free_gb.toFixed(1)} GB free`,
     });
   }
@@ -70,6 +91,7 @@ export function buildAlerts(telemetry: DrawerTelemetry | null): AlertItem[] {
     alerts.push({
       key: "ram",
       severity: "warning",
+      short: "High memory",
       label: `High RAM usage: ${Math.round(telemetry.ram_percent)}%`,
     });
   }
@@ -81,6 +103,7 @@ export function buildAlerts(telemetry: DrawerTelemetry | null): AlertItem[] {
     alerts.push({
       key: "vram",
       severity: "warning",
+      short: "High VRAM",
       label: `High VRAM usage: ${Math.round(telemetry.vram_percent)}%`,
     });
   }
@@ -93,6 +116,7 @@ export function buildAlerts(telemetry: DrawerTelemetry | null): AlertItem[] {
     alerts.push({
       key: "battery",
       severity: "warning",
+      short: "Low battery",
       label: `Low battery: ${Math.round(telemetry.battery_percent)}% unplugged`,
     });
   }
@@ -104,6 +128,7 @@ export function buildAlerts(telemetry: DrawerTelemetry | null): AlertItem[] {
     alerts.push({
       key: "vertex",
       severity: atCap ? "error" : "warning",
+      short: atCap ? "AI limit" : "Near AI limit",
       label: `Vertex calls ${atCap ? "at" : "near"} cap: ${telemetry.vertex_today}/${telemetry.vertex_daily_cap}`,
     });
   }
@@ -123,6 +148,18 @@ export function statusMeta(status: string): { text: string; icon: string; tone: 
   }
 }
 
+const EVENT_NAMES: Record<string, string> = {
+  "[wake-only]": "Hey Jarvis",
+  "[timer]": "Timer finished",
+  "[alert]": "Spoken alert",
+  "[note]": "Note or to-do",
+};
+
+/** What was said, or a plain name for entries that keep no words. */
+export function commandText(item: DrawerRecentItem): string {
+  return EVENT_NAMES[item.raw_transcript] ?? item.raw_transcript;
+}
+
 export function routeLabel(route: string): string {
   return route === "local_fast_path" ? "Local" : "Cloud";
 }
@@ -136,7 +173,7 @@ function actionLabel(item: DrawerActionItem): string {
   return `${item.tool} ${item.action}`.replace(/_/g, " ");
 }
 
-function formatTime(timestamp: string): string {
+export function formatTime(timestamp: string): string {
   return new Date(timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
@@ -179,6 +216,8 @@ export function HudDrawer({
   onToggleSettings,
   onClose,
   onFullScreen,
+  palette,
+  onChoosePalette,
   sizePercent,
   onResetSize,
   onResetPosition,
@@ -194,6 +233,8 @@ export function HudDrawer({
   onToggleSettings: () => void;
   onClose: () => void;
   onFullScreen: () => void;
+  palette: PaletteName;
+  onChoosePalette: (name: PaletteName) => void;
   sizePercent: number;
   onResetSize: () => void;
   onResetPosition: () => void;
@@ -234,7 +275,7 @@ export function HudDrawer({
         {latest ? (
           <section>
             <div className="panel-title">Last command</div>
-            <div className="latest-transcript">{latest.raw_transcript}</div>
+            <div className="latest-transcript">{commandText(latest)}</div>
             <div className="latest-meta">
               <span>
                 {[latest.tool_name, routeLabel(latest.route), formatLatency(latest.latency_ms)]
@@ -273,7 +314,7 @@ export function HudDrawer({
                   <span className={`r-icon tone-${st.tone}`} role="img" aria-label={st.text}>
                     {st.icon}
                   </span>
-                  <span className="r-txt">{item.raw_transcript}</span>
+                  <span className="r-txt">{commandText(item)}</span>
                   <span className="r-rt">{routeLabel(item.route)}</span>
                 </div>
               );
@@ -301,6 +342,11 @@ export function HudDrawer({
             <Metric label="VRAM" text={formatPct(telemetry?.vram_percent)} percent={telemetry?.vram_percent} />
             <Metric label="Battery" text={batteryText} percent={telemetry?.battery_percent} />
           </div>
+        </section>
+
+        <section>
+          <div className="panel-title">Colors</div>
+          <PalettePicker selected={palette} onChoose={onChoosePalette} />
         </section>
 
         {settingsOpen && (

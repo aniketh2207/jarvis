@@ -119,6 +119,20 @@ Why the panel looks vague today: the background is 20% see-through, the cut corn
 
 ---
 
+## H5. Closer to the pictures
+> Redraw the core to match the chosen picture, turn full screen into a control centre around the same core, and add color palettes.
+
+**Files:** `hud/src/core/` (drawing), `hud/src/palette.ts`, `JarvisCore.tsx`, `TechBackground.tsx`, `PalettePicker.tsx`, `FullPanels.tsx`, `FullScreen.tsx`, `styles.css`, `lib.rs`, `backend/daemon.py`, `backend/db/repository.py`, `tests/test_phase3_daemon.py`.
+
+- **Core:** the detail is drawn once per size and color into layers, and each frame only turns and blends them. The bright dashed ring still shows CPU, RAM and VRAM. Errors are red in every palette.
+- **Control centre:** usage limits, today, system pulse, waiting on you, spend today, abilities and activity, on a honeycomb background with slow lights. Only real data is shown.
+- **Palettes:** Cyan, Blue, Ember and Ice. Chosen in full screen or the panel, shared by both windows and remembered.
+- **Data:** the daemon adds today's commands, success and spending, its uptime, and which abilities are on.
+
+**Result:** Built on 2026-12-24 on branch `feat/hud-full-screen`. Checked in a browser with sample data at 1366x768 (100%, 125%, 150%), 1920x1080 (100%, 150%) and 2560x1440 (100%, 150%): nothing overlaps or runs off the screen, and longer lists scroll. All four palettes and the red error state were checked. In the desktop program: full screen opens, is still marked to be left out of captures, a palette chosen there reaches the floating HUD, an open question stays up, the red warning shows, and the HUD stops drawing while hidden. CPU with a video playing: the floating HUD uses no more than before; full screen uses 58% of one core on standby (48% before) and 84% while speaking (58% before). Tests: 476 passed, 1 skipped, plus the HUD window test; desktop program rebuilt. Not repeated on this build: opening and closing many times, and a real capture taken in full screen; that code did not change. Not verified: by voice, with real notes and costs, and two monitors.
+
+---
+
 ## Later, each needs its own OK
 - **"Full screen" by voice:** changes `backend/router/`.
 - **Clickable yes and no:** a new way through the confirmation gate, so it needs a safety review.
