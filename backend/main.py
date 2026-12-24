@@ -562,7 +562,12 @@ WHISPER_HALLUCINATIONS = frozenset({
 })
 
 
-_THANKS = re.compile(r"^(?:thank you|thanks)(?: jarvis)? (?=\w)")
+# Politeness before a goodbye: "thank you jarvis, ...", "good work, ..."
+_THANKS = re.compile(
+    r"^(?:thank you|thanks|(?:good|great|nice|excellent) (?:work|job)|well done)(?: jarvis)? (?=\w)"
+)
+# "Take a break" as speech recognition has written it, once as "Pause, break, take a fight"
+_TAKE_A_BREAK = re.compile(r"(?:(?:pause|break) )*take a (?:break|brake|fight)")
 
 
 def is_dismissal_or_noise(transcript: str) -> tuple[bool, str]:
@@ -572,6 +577,8 @@ def is_dismissal_or_noise(transcript: str) -> tuple[bool, str]:
     if not normalized or len(normalized) < 3:
         return (True, "noise")
     if normalized in DISMISSAL_PHRASES or _THANKS.sub("", normalized) in DISMISSAL_PHRASES:
+        return (True, "dismissal")
+    if _TAKE_A_BREAK.fullmatch(_THANKS.sub("", normalized)):
         return (True, "dismissal")
     if normalized in WHISPER_HALLUCINATIONS:
         return (True, "noise")

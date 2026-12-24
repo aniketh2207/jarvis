@@ -20,3 +20,17 @@ def block_real_desktop_actions(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(apps, "launch_win32_no_focus", _blocked)
     monkeypatch.setattr(workspace, "launch_win32_no_focus", _blocked)
     monkeypatch.setattr(media_focus, "_send_virtual_key", _blocked)
+
+
+def pytest_terminal_summary(terminalreporter: Any) -> None:
+    """Show the accuracy recorded by test_eval_commands.py after every run."""
+    lines = [
+        value
+        for outcome in ("passed", "failed")
+        for report in terminalreporter.stats.get(outcome, [])
+        for name, value in getattr(report, "user_properties", [])
+        if name == "accuracy"
+    ]
+    if lines:
+        terminalreporter.section("command accuracy")
+        terminalreporter.write_line(", ".join(lines))

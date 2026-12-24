@@ -41,6 +41,7 @@ _STOP_ROUTINE = re.compile(
     r"(?:(?:switch|turn) off?|stop|end|exit|quit|leave|deactivate|disable|cancel|close)"
     r" (?:(?:my|the) )?(.+)|(?:switch|turn) (?:(?:my|the) )?(.+) off"
 )
+_MEDIA = r"(?: (?:the |my )?(?:media|music|songs?|video|playback))?"
 _RUN_ROUTINE = re.compile(r"(?:run|start|begin|activate|launch|do)\s+(?:(?:my|the)\s+)?(.+)")
 
 _CONFIRM_WORDS = frozenset({
@@ -788,9 +789,9 @@ class FastPathRouter:
             return self._brightness("decrease", level=15)
 
         # 3. Media & Focus
-        if re.fullmatch(r"(?:play|resume)", text):
+        if re.fullmatch(rf"(?:play|resume){_MEDIA}", text):
             return self._media("play")
-        if re.fullmatch(r"pause", text):
+        if re.fullmatch(rf"pause{_MEDIA}", text):
             return self._media("pause")
         if re.fullmatch(r"(?:play pause|toggle playback|toggle media)", text):
             return self._media("play_pause")
@@ -798,7 +799,7 @@ class FastPathRouter:
             return self._media("next_track")
         if re.fullmatch(r"(?:previous|prev|previous track|previous song|last track|last song|go back)", text):
             return self._media("prev_track")
-        if re.fullmatch(r"(?:stop media|stop playback|stop music)", text):
+        if re.fullmatch(rf"stop(?! ?$){_MEDIA}", text):
             return self._media("stop_media")
         if re.fullmatch(
             r"(?:(?:turn on|enable|toggle|turn off|disable)\s+)?(?:focus assist|do not disturb)",

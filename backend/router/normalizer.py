@@ -52,6 +52,7 @@ _FILLER_WORDS = frozenset({
 })
 
 _PREFIX_PATTERNS = (
+    re.compile(r"^(?:ok|okay|alright|all right)\s+(?=\w)"),  # A bare "okay" is an answer, so it stays
     re.compile(r"^(?:hey\s+)?jarvis[\s,]+"),
     re.compile(r"^(?:could|can|would|will)\s+you\s+"),
     re.compile(r"^(?:please|kindly)\s+"),
