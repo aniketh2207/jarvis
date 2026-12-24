@@ -103,9 +103,11 @@ def is_compound_command(raw_or_normalized: str) -> bool:
 def normalize_transcript(text: str) -> str:
     """Normalize STT output for deterministic full-utterance Fast-Path matching."""
     cleaned = text.lower().strip()
+    cleaned = re.sub(r",\s*(?:hey\s+)?jarvis\s*[.!?]*$", "", cleaned)  # "Stop the timer, Jarvis?"
     cleaned = cleaned.replace("-", " ")
     cleaned = cleaned.replace("%", " percent ")
-    cleaned = re.sub(r"[^\w\s;]", "", cleaned)
+    cleaned = re.sub(r"[^\w\s;.]", "", cleaned)
+    cleaned = re.sub(r"(?<!\d)\.|\.(?!\d)", "", cleaned)  # Keep the dot in "1.5 hours"
     cleaned = " ".join(cleaned.split())
 
     changed = True

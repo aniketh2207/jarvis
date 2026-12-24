@@ -19,10 +19,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from backend.audio.echo_cancel import EchoCanceller, SpeakerCapture  # noqa: E402
 from backend.audio.stream import SingleAudioStream  # noqa: E402
-from backend.audio.stt import SpeechToText  # noqa: E402
+from backend.audio.stt import SpeechToText, build_vocabulary_hint  # noqa: E402
 from backend.audio.tts import ChirpTTS  # noqa: E402
-from backend.audio.wake_word import WakeWordSession  # noqa: E402
+from backend.audio.wake_word import WakeWordSession, play_timer_chime  # noqa: E402
 from backend.brain.circuit_breaker import DailyCapExceededError, DailyCircuitBreaker  # noqa: E402
 from backend.brain.tool_registry import ToolExecutor  # noqa: E402
 from backend.brain.vertex_client import VertexBrainClient, local_salutation  # noqa: E402
@@ -35,6 +36,11 @@ from backend.router.fast_path import (  # noqa: E402
     format_confirmation_question,
 )
 from backend.system_tools.contracts import ConfirmationGate  # noqa: E402
+from backend.system_tools.media_focus import set_media_hush  # noqa: E402
+from backend.system_tools.media_hush import MediaHush  # noqa: E402
+from backend.system_tools.notes import export_notes  # noqa: E402
+from backend.system_tools.routines import load_routines  # noqa: E402
+from backend.system_tools.timers import DueTimerPoller, take_due_announcement  # noqa: E402
 
 
 def print_cost_report(repo: JarvisRepository, settings: Settings) -> None:
@@ -146,6 +152,7 @@ def process_transcript(
         skip, reason = is_dismissal_or_noise(transcript)
         if skip and reason == "dismissal":
             handle_dismissal(
+                fast_path=fast_path,
                 transcript=transcript,
                 stt_ms=stt_ms,
                 wake_label=wake_label,
@@ -165,16 +172,18 @@ def process_transcript(
             status = str(res.get("status", "ok"))
             spoken_msg = str(res.get("message", ""))
             err_msg = spoken_msg if status in ("error", "unsupported") else None
+            if fp_match.private and err_msg is not None:
+                err_msg = "Note command failed"
 
             interaction_id = repo.log_interaction(
-                raw_transcript=transcript,
+                raw_transcript="[note]" if fp_match.private else transcript,
                 route="local_fast_path",
                 tool_name=fp_match.tool_name,
                 status=status,
                 error_message=err_msg,
                 latency_ms=stt_ms + fp_match.latency_ms,
             )
-            if hasattr(brain, "record_exchange"):
+            if hasattr(brain, "record_exchange") and not fp_match.private:
                 brain.record_exchange(transcript, spoken_msg)
             _emit_state(
                 hud,
@@ -264,6 +273,7 @@ def process_transcript(
             skip_after, reason_after = is_dismissal_or_noise(transcript)
             if skip_after and reason_after == "dismissal":
                 handle_dismissal(
+                    fast_path=fast_path,
                     transcript=transcript,
                     stt_ms=stt_ms,
                     wake_label=wake_label,
@@ -288,10 +298,12 @@ def process_transcript(
 
     try:
         _emit_state(hud, "thinking", transcript)
+        notes_text = fast_path.notes_to_summarize(transcript) if fast_path is not None else None
         brain_resp = brain.generate_reply(
             transcript,
             interaction_id=interaction_id,
             include_salutation=include_salutation,
+            **({"private_context": notes_text} if notes_text else {}),
         )
         spoken_text = brain_resp.text
         final_status = brain_resp.final_status
@@ -475,6 +487,10 @@ DISMISSAL_PHRASES = frozenset({
     "you are dismissed",
     "stand down",
     "stand by",
+    "be on standby",
+    "you can be on standby",
+    "you can stand by",
+    "good day",
     "standby",
     "at ease",
     "as you were",
@@ -546,13 +562,16 @@ WHISPER_HALLUCINATIONS = frozenset({
 })
 
 
+_THANKS = re.compile(r"^(?:thank you|thanks)(?: jarvis)? (?=\w)")
+
+
 def is_dismissal_or_noise(transcript: str) -> tuple[bool, str]:
     """Check locally (₹0) if a transcript is a dismissal or noise/filler."""
     cleaned = re.sub(r"[^\w\s]", "", transcript.lower().replace("'", ""))
     normalized = " ".join(cleaned.split())
     if not normalized or len(normalized) < 3:
         return (True, "noise")
-    if normalized in DISMISSAL_PHRASES:
+    if normalized in DISMISSAL_PHRASES or _THANKS.sub("", normalized) in DISMISSAL_PHRASES:
         return (True, "dismissal")
     if normalized in WHISPER_HALLUCINATIONS:
         return (True, "noise")
@@ -615,6 +634,7 @@ def pick_dismissal_response() -> str:
 
 def handle_dismissal(
     *,
+    fast_path: FastPathRouter | None = None,
     transcript: str,
     stt_ms: float,
     repo: JarvisRepository,
@@ -624,6 +644,8 @@ def handle_dismissal(
     hud: HudEventBroadcaster | None = None,
 ) -> str:
     """Reply with a predefined ₹0 closing line on dismissal (skips TTS if free tier exhausted)."""
+    if fast_path is not None:
+        fast_path.forget_question()
     reply_text = pick_dismissal_response()
     interaction_id = repo.log_interaction(
         raw_transcript=transcript,
@@ -803,6 +825,77 @@ def handle_wake_only(
     return greeting_text
 
 
+# Short replies that only mean "I heard the timer".
+_TIMER_ACK_WORDS = frozenset({"ok", "okay", "yes", "yeah", "yep", "sure", "done"})
+MIN_TIMER_REPLY_WINDOW_S = 5.0
+
+
+def is_wake_phrase(transcript: str) -> bool:
+    """Return True when only "Hey Jarvis" itself was heard."""
+    words = re.sub(r"[^\w\s]", "", transcript.lower()).split()
+    return words in (["jarvis"], ["hey", "jarvis"])
+
+
+def is_timer_ack(transcript: str) -> bool:
+    return re.sub(r"[^\w\s]", "", transcript.lower()).strip() in _TIMER_ACK_WORDS
+
+
+def announce_due_timers(
+    *,
+    repo: JarvisRepository,
+    tts: ChirpTTS,
+    mic_stream: SingleAudioStream,
+    hud: HudEventBroadcaster | None = None,
+    barge_in_factory: Any = None,
+) -> bool | None:
+    """Chime and speak finished timers. Returns None if none were due, else if interrupted."""
+    text = take_due_announcement(repo)
+    if text is None:
+        return None
+    _emit_state(hud, "speaking", text)
+    mic_stream.mute_input()
+    try:
+        play_timer_chime()
+    except Exception as exc:
+        logger.warning("Timer chime failed: %s", exc)
+    finally:
+        mic_stream.unmute_input()
+
+    # The reminder's words are kept out of the interaction history.
+    interaction_id = repo.log_interaction(
+        raw_transcript="[timer]", route="local_fast_path", tool_name="timers", status="ok"
+    )
+    try:
+        tts_res = _speak_with_hud(
+            tts,
+            text,
+            interaction_id=interaction_id,
+            mic_stream=mic_stream,
+            hud=hud,
+            barge_in_factory=barge_in_factory,
+        )
+    except Exception as exc:
+        logger.exception("Could not speak a finished timer")
+        mic_stream.unmute_input()
+        repo.update_interaction(
+            interaction_id,
+            status="error",
+            tool_name="timers",
+            error_message=f"{type(exc).__name__}: {exc}",
+        )
+        _emit_toast(hud, status="error", title="Timer", message=text, route="local_fast_path")
+        return False
+    _emit_toast(
+        hud,
+        status="ok",
+        title="Timer",
+        message=text,
+        route="local_fast_path",
+        cost_inr=tts_res.cost_inr,
+    )
+    return bool(getattr(tts_res, "interrupted", False))
+
+
 def print_audio_devices() -> None:
     """List available microphone input devices and default selection."""
     import sounddevice as sd
@@ -881,6 +974,8 @@ def run_voice_loop(
     max_turns: int = 0,
     input_device: int | None = None,
     debug_wake: bool = False,
+    media_hush: MediaHush | None = None,
+    echo_canceller: EchoCanceller | None = None,
     stream_reopen_backoff_s: tuple[float, ...] = _DEFAULT_STREAM_REOPEN_BACKOFF_S,
 ) -> int:
     """Run the single-stream offline wake-word -> STT -> Vertex AI -> TTS loop."""
@@ -895,6 +990,11 @@ def run_voice_loop(
         model_name=settings.stt_model,
         device=settings.stt_device,
         compute_type=settings.stt_compute_type,
+        initial_prompt=build_vocabulary_hint(
+            routine.name for routine in fast_path.routines.routines.values()
+        )
+        if fast_path is not None
+        else build_vocabulary_hint(),
     )
     stt.warmup()
     tts.warmup()
@@ -903,6 +1003,21 @@ def run_voice_loop(
     cooldown = GreetingCooldown(cooldown_seconds=settings.greeting_cooldown_s)
     stop_fn = (lambda: hud.stop_event.is_set()) if hud is not None else None
     manual_trigger = hud.manual_trigger_event if hud is not None else None
+    due_timers = DueTimerPoller(repo)
+
+    def _stop_waiting() -> bool:
+        return (stop_fn is not None and stop_fn()) or due_timers.poll()
+
+    def _answer_timers() -> None:
+        """The user acknowledged the timers that rang, so they are finished."""
+        if repo.delete_answered_timers() and hud is not None:
+            hud.emit_recent()
+
+    def _silence_timers() -> None:
+        """The user said something else: stop repeating, but keep the timer for a snooze."""
+        if repo.silence_answered_timers() and hud is not None:
+            hud.emit_recent()
+
     mic_stream = SingleAudioStream(
         sample_rate=settings.audio_sample_rate,
         channels=settings.audio_channels,
@@ -924,6 +1039,7 @@ def run_voice_loop(
             vad_silence_timeout_s=settings.vad_silence_timeout_s,
             max_utterance_seconds=settings.max_utterance_seconds,
             speech_start_timeout_s=settings.speech_start_timeout_s,
+            echo_canceller=echo_canceller,
         )
         barge_in_factory = (
             (
@@ -953,6 +1069,8 @@ def run_voice_loop(
                 mic_stream.unmute_input()
             except Exception:
                 pass
+            if media_hush is not None:
+                media_hush.release()
             _emit_state(hud, "error", err_msg)
             _emit_toast(
                 hud,
@@ -971,9 +1089,12 @@ def run_voice_loop(
                 if manual_trigger is not None:
                     manual_trigger.clear()
                 _emit_state(hud, "idle", "Standing by")
+                if media_hush is not None:
+                    media_hush.release()
+                due_timers.reset()
                 try:
                     detected = wake_session.wait_for_wake_word(
-                        stop_check=stop_fn,
+                        stop_check=_stop_waiting,
                         debug=debug_wake,
                         manual_trigger=manual_trigger,
                     )
@@ -985,70 +1106,86 @@ def run_voice_loop(
                 except Exception as exc:
                     _handle_turn_error(exc, label="wake-wait")
                     continue
-                if not detected:
+                timer_alert = not detected and due_timers.triggered
+                if not detected and (not timer_alert or (stop_fn is not None and stop_fn())):
                     break
+                if media_hush is not None:  # Until standby, including replies and follow-ups
+                    media_hush.hush()
 
                 mic_level_cb = (
                     (lambda lvl: hud.emit_audio_level(lvl, source="mic")) if hud is not None else None
                 )
                 was_interrupted = False
                 try:
-                    _emit_state(hud, "listening", "Listening...")
-                    audio_f32 = wake_session.capture_utterance(
-                        debug=debug_wake,
-                        on_level=mic_level_cb,
-                    )
-                    transcript = ""
-                    stt_ms = 0.0
-                    if audio_f32.size > 0:
-                        _emit_state(hud, "thinking", "Transcribing...")
-                        transcript, stt_ms = stt.transcribe(audio_f32)
-
-                    if not transcript:
-                        handle_wake_only(
-                            wake_label=wake_session.engine_name,
+                    if timer_alert:
+                        interrupted = announce_due_timers(
                             repo=repo,
                             tts=tts,
                             mic_stream=mic_stream,
-                            include_salutation=cooldown.should_greet(),
-                            hud=hud,
-                        )
-                        cooldown.mark_used()
-                    else:
-                        has_pending_confirm = (
-                            fast_path is not None
-                            and fast_path.confirmation_gate.get_active() is not None
-                        )
-                        if not has_pending_confirm:
-                            skip_init, init_reason = is_dismissal_or_noise(transcript)
-                            if skip_init and init_reason == "dismissal":
-                                handle_dismissal(
-                                    transcript=transcript,
-                                    stt_ms=stt_ms,
-                                    wake_label=wake_session.engine_name,
-                                    repo=repo,
-                                    tts=tts,
-                                    mic_stream=mic_stream,
-                                    hud=hud,
-                                )
-                                cooldown.mark_used()
-                                continue
-
-                        turns += 1
-                        was_interrupted = process_transcript(
-                            transcript=transcript,
-                            stt_ms=stt_ms,
-                            wake_label=wake_session.engine_name,
-                            repo=repo,
-                            brain=brain,
-                            tts=tts,
-                            mic_stream=mic_stream,
-                            include_salutation=cooldown.should_greet(),
-                            fast_path=fast_path,
                             hud=hud,
                             barge_in_factory=barge_in_factory,
                         )
-                        cooldown.mark_used()
+                        if interrupted is None:
+                            continue
+                        was_interrupted = interrupted
+                    else:
+                        _emit_state(hud, "listening", "Listening...")
+                        audio_f32 = wake_session.capture_utterance(
+                            debug=debug_wake,
+                            on_level=mic_level_cb,
+                        )
+                        transcript = ""
+                        stt_ms = 0.0
+                        if audio_f32.size > 0:
+                            _emit_state(hud, "thinking", "Transcribing...")
+                            transcript, stt_ms = stt.transcribe(audio_f32)
+
+                        if not transcript or is_wake_phrase(transcript):
+                            handle_wake_only(
+                                wake_label=wake_session.engine_name,
+                                repo=repo,
+                                tts=tts,
+                                mic_stream=mic_stream,
+                                include_salutation=cooldown.should_greet(),
+                                hud=hud,
+                            )
+                            cooldown.mark_used()
+                        else:
+                            has_pending_confirm = (
+                                fast_path is not None
+                                and fast_path.confirmation_gate.get_active() is not None
+                            )
+                            if not has_pending_confirm:
+                                skip_init, init_reason = is_dismissal_or_noise(transcript)
+                                if skip_init and init_reason == "dismissal":
+                                    handle_dismissal(
+                                        fast_path=fast_path,
+                                        transcript=transcript,
+                                        stt_ms=stt_ms,
+                                        wake_label=wake_session.engine_name,
+                                        repo=repo,
+                                        tts=tts,
+                                        mic_stream=mic_stream,
+                                        hud=hud,
+                                    )
+                                    cooldown.mark_used()
+                                    continue
+
+                            turns += 1
+                            was_interrupted = process_transcript(
+                                transcript=transcript,
+                                stt_ms=stt_ms,
+                                wake_label=wake_session.engine_name,
+                                repo=repo,
+                                brain=brain,
+                                tts=tts,
+                                mic_stream=mic_stream,
+                                include_salutation=cooldown.should_greet(),
+                                fast_path=fast_path,
+                                hud=hud,
+                                barge_in_factory=barge_in_factory,
+                            )
+                            cooldown.mark_used()
                 except stream_errors as exc:
                     _handle_turn_error(exc, label="wake-stream")
                     if not _try_reopen_stream(mic_stream, hud, stream_reopen_backoff_s, stop_fn):
@@ -1057,6 +1194,9 @@ def run_voice_loop(
                 except Exception as exc:
                     _handle_turn_error(exc, label="wake-turn")
                     continue
+                finally:
+                    if not timer_alert:
+                        _silence_timers()
 
                 # Multi-turn follow-up window (up to 8s for pending confirmation; immediate on barge-in)
                 while max_turns <= 0 or turns < max_turns:
@@ -1064,7 +1204,14 @@ def run_voice_loop(
                         fast_path is not None
                         and fast_path.confirmation_gate.get_active() is not None
                     )
-                    if not was_interrupted and not awaiting_confirm and settings.follow_up_window_s <= 0:
+                    awaiting_answer = fast_path is not None and fast_path.awaiting_answer
+                    if (
+                        not was_interrupted
+                        and not awaiting_confirm
+                        and not awaiting_answer
+                        and not timer_alert
+                        and settings.follow_up_window_s <= 0
+                    ):
                         break
                     if stop_fn is not None and stop_fn():
                         if awaiting_confirm and fast_path is not None:
@@ -1075,11 +1222,15 @@ def run_voice_loop(
                         was_interrupted = False
                         listen_timeout_s = (
                             CONFIRMATION_TIMEOUT_S
-                            if awaiting_confirm
+                            if awaiting_confirm or awaiting_answer
                             else (
                                 settings.speech_start_timeout_s
                                 if just_interrupted
-                                else settings.follow_up_window_s
+                                else (
+                                    max(MIN_TIMER_REPLY_WINDOW_S, settings.follow_up_window_s)
+                                    if timer_alert
+                                    else settings.follow_up_window_s
+                                )
                             )
                         )
                         _emit_state(
@@ -1106,6 +1257,8 @@ def run_voice_loop(
                             on_level=mic_level_cb,
                         )
                         if followup_f32.size == 0:
+                            if just_interrupted:  # The wake word alone counts as a response
+                                _answer_timers()
                             if awaiting_confirm and fast_path is not None:
                                 fast_path.cancel_pending(reason="silence")
                                 print("  [confirm] silence -> cancelled & sleep")
@@ -1140,11 +1293,17 @@ def run_voice_loop(
                             fast_path is not None
                             and fast_path.confirmation_gate.get_active() is not None
                         )
+                        if timer_alert and is_timer_ack(followup_text):
+                            print("  [timer] acknowledged -> sleep")
+                            _answer_timers()
+                            _emit_state(hud, "idle", "Standing by")
+                            break
                         if not has_pending_confirm:
                             skip, reason = is_dismissal_or_noise(followup_text)
                             if skip:
                                 if reason == "dismissal":
                                     handle_dismissal(
+                                        fast_path=fast_path,
                                         transcript=followup_text,
                                         stt_ms=followup_stt_ms,
                                         repo=repo,
@@ -1153,6 +1312,7 @@ def run_voice_loop(
                                         hud=hud,
                                     )
                                     cooldown.mark_used()
+                                    _answer_timers()
                                 else:
                                     print(f"  [follow-up] {reason} ({followup_text!r}) -> sleep")
                                     _emit_state(hud, "idle", "Standing by")
@@ -1173,6 +1333,8 @@ def run_voice_loop(
                             barge_in_factory=barge_in_factory,
                         )
                         cooldown.mark_used()
+                        _silence_timers()
+                        timer_alert = False
                     except stream_errors as exc:
                         _handle_turn_error(exc, label="follow-up-stream")
                         if not _try_reopen_stream(mic_stream, hud, stream_reopen_backoff_s, stop_fn):
@@ -1188,6 +1350,8 @@ def run_voice_loop(
                 fast_path.cancel_pending(reason="shutdown")
             wake_session.close()
     finally:
+        if media_hush is not None:
+            media_hush.release()
         mic_stream.stop()
 
     return 0
@@ -1204,6 +1368,8 @@ def run_daemon(
     max_turns: int = 0,
     input_device: int | None = None,
     debug_wake: bool = False,
+    media_hush: MediaHush | None = None,
+    echo_canceller: EchoCanceller | None = None,
 ) -> int:
     """Start the voice loop in a worker thread and serve the FastAPI WebSocket daemon."""
     import uvicorn
@@ -1224,6 +1390,8 @@ def run_daemon(
                 max_turns=max_turns,
                 input_device=input_device,
                 debug_wake=debug_wake,
+                media_hush=media_hush,
+                echo_canceller=echo_canceller,
             )
         except Exception as exc:
             err_msg = f"Voice loop crashed: {type(exc).__name__}: {exc}"
@@ -1270,6 +1438,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--cost-report",
         action="store_true",
         help="Print monthly commands, INR spent, and Chirp 3: HD characters used, then exit",
+    )
+    parser.add_argument(
+        "--export-notes",
+        action="store_true",
+        help="Write notes and to-dos to a Markdown file in NOTES_EXPORT_DIR, then exit",
     )
     parser.add_argument(
         "--max-turns",
@@ -1341,6 +1514,14 @@ def main(argv: list[str] | None = None) -> int:
             settings.transcript_retention_days,
         )
 
+    deleted_notes = repo.delete_old_notes(settings.notes_retention_days)
+    if deleted_notes > 0:
+        logger.info(
+            "Deleted %d old note(s) and finished to-do(s) older than %d days",
+            deleted_notes,
+            settings.notes_retention_days,
+        )
+
     # Seed default 'jarvis' workspace on first run so workspace_open works out of the box
     if not repo.list_workspaces():
         repo.upsert_workspace(alias="jarvis", path=str(PROJECT_ROOT), open_in_background=True)
@@ -1365,8 +1546,24 @@ def main(argv: list[str] | None = None) -> int:
         print_cost_report(repo, settings)
         return 0
 
+    if args.export_notes:
+        result = export_notes(repo, settings.notes_export_dir)
+        print(result["data"].get("path") or result["message"])
+        return 0 if result["status"] == "ok" else 1
+
+    routines = load_routines(
+        PROJECT_ROOT / "data" / "routines.json", [ws["alias"] for ws in repo.list_workspaces()]
+    )
+    for problem in routines.errors:
+        logger.error("data/routines.json: %s", problem)
+
     confirmation_gate = ConfirmationGate()
-    fast_path = FastPathRouter(repository=repo, confirmation_gate=confirmation_gate)
+    fast_path = FastPathRouter(
+        repository=repo,
+        confirmation_gate=confirmation_gate,
+        notes_export_dir=settings.notes_export_dir,
+        routines=routines,
+    )
     tool_executor = ToolExecutor(
         repository=repo,
         confirmation_gate=confirmation_gate,
@@ -1406,29 +1603,49 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    if args.daemon:
-        return run_daemon(
+    media_hush: MediaHush | None = None
+    if settings.quiet_media and sys.platform == "win32":
+        media_hush = MediaHush(settings.db_path.parent / "muted_apps.json")
+        media_hush.start()
+        set_media_hush(media_hush)
+    speaker: SpeakerCapture | None = None
+    echo_canceller: EchoCanceller | None = None
+    if settings.echo_cancel and sys.platform == "win32":
+        speaker = SpeakerCapture()
+        speaker.start()
+        echo_canceller = EchoCanceller(speaker)
+    try:
+        if args.daemon:
+            return run_daemon(
+                settings=settings,
+                repo=repo,
+                brain=brain,
+                tts=tts,
+                fast_path=fast_path,
+                ws_port=args.ws_port if args.ws_port is not None else settings.hud_ws_port,
+                max_turns=args.max_turns,
+                input_device=args.input_device,
+                debug_wake=args.debug_wake,
+                media_hush=media_hush,
+                echo_canceller=echo_canceller,
+            )
+        return run_voice_loop(
             settings=settings,
             repo=repo,
             brain=brain,
             tts=tts,
             fast_path=fast_path,
-            ws_port=args.ws_port if args.ws_port is not None else settings.hud_ws_port,
             max_turns=args.max_turns,
             input_device=args.input_device,
             debug_wake=args.debug_wake,
+            media_hush=media_hush,
+            echo_canceller=echo_canceller,
         )
-
-    return run_voice_loop(
-        settings=settings,
-        repo=repo,
-        brain=brain,
-        tts=tts,
-        fast_path=fast_path,
-        max_turns=args.max_turns,
-        input_device=args.input_device,
-        debug_wake=args.debug_wake,
-    )
+    finally:
+        if media_hush is not None:
+            media_hush.close()
+        if speaker is not None:
+            speaker.close()
 
 
 if __name__ == "__main__":

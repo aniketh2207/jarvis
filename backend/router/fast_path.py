@@ -4,21 +4,44 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
 from backend.db.repository import JarvisRepository
+from backend.router.answers import NEVER_MIND, answer_question
+from backend.router.corrections import closest, correct_misheard
+from backend.router.note_commands import parse_note_command
 from backend.router.normalizer import is_compound_command, normalize_transcript
+from backend.router.timer_commands import parse_several_timers, parse_timer_command
 from backend.system_tools.apps import manage_app, resolve_app_spec
 from backend.system_tools.brightness import control_brightness
 from backend.system_tools.contracts import ConfirmationGate, PendingConfirmation, make_result
 from backend.system_tools.media_focus import control_media_focus
+from backend.system_tools.notes import NoteCommand, notes_for_summary, run_note_command
 from backend.system_tools.performance import get_performance_status
+from backend.system_tools.questions import Question, take_question
 from backend.system_tools.risk import ToolRunner
+from backend.system_tools.routines import (
+    Routine,
+    RoutineBook,
+    RoutineStep,
+    join_phrases,
+    short_name,
+)
+from backend.system_tools.timers import TimerCommand, run_timer_command, set_several
 from backend.system_tools.volume import control_volume
 from backend.system_tools.workspace import open_workspace
 
 CONFIRMATION_TIMEOUT_S = 8.0
+QUESTION_TTL_S = 30.0
+ROUTINE_MATCH = 0.7
+BARE_ROUTINE_MATCH = 0.85
+_STOP_ROUTINE = re.compile(
+    r"(?:(?:switch|turn) off?|stop|end|exit|quit|leave|deactivate|disable|cancel|close)"
+    r" (?:(?:my|the) )?(.+)|(?:switch|turn) (?:(?:my|the) )?(.+) off"
+)
+_RUN_ROUTINE = re.compile(r"(?:run|start|begin|activate|launch|do)\s+(?:(?:my|the)\s+)?(.+)")
 
 _CONFIRM_WORDS = frozenset({
     "yes",
@@ -92,6 +115,25 @@ class FastPathMatch:
     tool_name: str
     result: dict[str, Any]
     latency_ms: float
+    private: bool = False  # Keep the words out of the model's memory and the history
+
+
+@dataclass(frozen=True)
+class _PausedRoutine:
+    """A routine waiting for a yes or no before its next step."""
+
+    pending: PendingConfirmation
+    routine: Routine
+    step_index: int
+
+
+@dataclass(frozen=True)
+class _OpenQuestion:
+    question: Question
+    message: str
+    private: bool
+    asked_at: float
+    asked_again: bool = False
 
 
 class FastPathRouter:
@@ -102,10 +144,17 @@ class FastPathRouter:
         *,
         repository: JarvisRepository,
         confirmation_gate: ConfirmationGate,
+        notes_export_dir: Path | None = None,
+        routines: RoutineBook | None = None,
     ) -> None:
         self.repository = repository
         self.confirmation_gate = confirmation_gate
         self.runner = ToolRunner(repository=repository, confirmation_gate=confirmation_gate)
+        self.notes_export_dir = notes_export_dir
+        self.routines = routines or RoutineBook()
+        self._paused_routine: _PausedRoutine | None = None
+        self._before_routine: dict[str, dict[str, dict[str, Any]]] = {}
+        self._open_question: _OpenQuestion | None = None
         self._reprompted_pending: PendingConfirmation | None = None
 
     def cancel_pending(self, reason: str = "cancelled") -> PendingConfirmation | None:
@@ -113,6 +162,29 @@ class FastPathRouter:
         pending = self.confirmation_gate.pop_active()
         self._reprompted_pending = None
         return pending
+
+    def _drop_if_waiting(self, pending: PendingConfirmation) -> None:
+        """Drop an old question, but keep a new one the latest command has just asked."""
+        if self.confirmation_gate.get_active() is pending:
+            self.confirmation_gate.pop_active()
+        self._reprompted_pending = None
+
+    def _paused_at(self, pending: PendingConfirmation) -> _PausedRoutine | None:
+        """Return the routine this question belongs to, if any."""
+        paused = self._paused_routine
+        return paused if paused is not None and paused.pending is pending else None
+
+    def _cancelled(self, pending: PendingConfirmation, reason: str) -> dict[str, Any]:
+        message = "Cancelled, sir."
+        paused = self._paused_at(pending)
+        if paused is not None and paused.step_index + 1 < len(paused.routine.steps):
+            message = f"Cancelled, sir, along with the rest of {paused.routine.name}."
+        return make_result(
+            "ok",
+            "confirmation_cancelled",
+            message,
+            {"cancelled_action": pending.action, "reason": reason},
+        )
 
     def _shorten_confirmation_prompt(self, result: dict[str, Any]) -> dict[str, Any]:
         """Replace a held action's message with the short yes/no question."""
@@ -218,6 +290,8 @@ class FastPathRouter:
         if is_confirm:
             self._reprompted_pending = None
             res = self.runner.run_confirmed(lambda: self._execute_pending(pending))
+            if (paused := self._paused_at(pending)) is not None:
+                res = self._run_routine(paused.routine, paused.step_index, confirmed=res)
             return (
                 True,
                 FastPathMatch(
@@ -235,25 +309,19 @@ class FastPathRouter:
                 True,
                 FastPathMatch(
                     tool_name="confirmation_cancelled",
-                    result=make_result(
-                        "ok",
-                        "confirmation_cancelled",
-                        "Cancelled, sir.",
-                        {"cancelled_action": pending.action, "reason": "rejected"},
-                    ),
+                    result=self._cancelled(pending, "rejected"),
                     latency_ms=(time.perf_counter() - t0) * 1000.0,
                 ),
             )
 
         # 3. Another recognised fast-path command cancels pending and executes that command
-        if perf_pair := self._match_performance_pair(normalized):
-            self.confirmation_gate.pop_active()
-            self._reprompted_pending = None
+        if and_match := self._match_with_and(normalized):
+            self._drop_if_waiting(pending)
             return (
                 True,
                 FastPathMatch(
-                    tool_name="performance",
-                    result=perf_pair,
+                    tool_name=and_match[0],
+                    result=and_match[1],
                     latency_ms=(time.perf_counter() - t0) * 1000.0,
                 ),
             )
@@ -261,8 +329,7 @@ class FastPathRouter:
         if not is_compound_command(normalized):
             other_match = self._match_single_intent(normalized)
             if other_match is not None:
-                self.confirmation_gate.pop_active()
-                self._reprompted_pending = None
+                self._drop_if_waiting(pending)
                 tool_name, result = other_match
                 result = self._shorten_confirmation_prompt(result)
                 return (
@@ -287,12 +354,7 @@ class FastPathRouter:
                     True,
                     FastPathMatch(
                         tool_name="confirmation_cancelled",
-                        result=make_result(
-                            "ok",
-                            "confirmation_cancelled",
-                            "Cancelled, sir.",
-                            {"cancelled_action": pending.action, "reason": "rejected"},
-                        ),
+                        result=self._cancelled(pending, "rejected"),
                         latency_ms=(time.perf_counter() - t0) * 1000.0,
                     ),
                 )
@@ -326,65 +388,334 @@ class FastPathRouter:
             True,
             FastPathMatch(
                 tool_name="confirmation_cancelled",
-                result=make_result(
-                    "ok",
-                    "confirmation_cancelled",
-                    "Cancelled, sir.",
-                    {"cancelled_action": pending.action, "reason": "unclear_reply"},
-                ),
+                result=self._cancelled(pending, "unclear_reply"),
                 latency_ms=(time.perf_counter() - t0) * 1000.0,
             ),
         )
 
+    def _match_notes(self, raw_transcript: str) -> FastPathMatch | None:
+        """Handle notes locally; a summary of existing notes is left to the model."""
+        t0 = time.perf_counter()
+        command = parse_note_command(raw_transcript)
+        if command is None:
+            return None
+        if command.action == "summarize":
+            if notes_for_summary(self.repository):
+                return None
+            result = make_result("ok", "notes_summary", "You have no notes to summarize, sir.")
+        else:
+            result = self._notes(command)
+        return FastPathMatch(
+            tool_name="notes",
+            result=result,
+            latency_ms=(time.perf_counter() - t0) * 1000.0,
+            private=True,
+        )
+
+    def _notes(self, command: NoteCommand) -> dict[str, Any]:
+        return self.runner.run(
+            "notes",
+            command.action,
+            lambda: run_note_command(self.repository, command, export_dir=self.notes_export_dir),
+        )
+
+    def _timers(self, command: TimerCommand) -> dict[str, Any]:
+        return self.runner.run(
+            "timers", command.action, lambda: run_timer_command(self.repository, command)
+        )
+
+    @property
+    def awaiting_answer(self) -> bool:
+        """True while Jarvis's own question, such as "Which one, sir?", can be answered."""
+        asked = self._open_question
+        if asked is not None and time.monotonic() - asked.asked_at > QUESTION_TTL_S:
+            self._open_question = None
+        return self._open_question is not None
+
+    def forget_question(self) -> None:
+        self._open_question = None
+
+    def _answer(self, asked: _OpenQuestion, normalized: str) -> FastPathMatch | None:
+        """Finish the command Jarvis asked about, or return None if this is no clear answer."""
+        if normalized in NEVER_MIND:
+            return self._reply(asked, make_result("ok", "question_dropped", "Very well, sir."))
+        command = answer_question(asked.question, normalized)
+        if command is None:
+            return None
+        if isinstance(command, NoteCommand):
+            return self._reply(asked, self._notes(command))
+        return self._reply(asked, self._timers(command))
+
+    @staticmethod
+    def _reply(asked: _OpenQuestion, result: dict[str, Any]) -> FastPathMatch:
+        return FastPathMatch(
+            tool_name="notes" if asked.private else "timers",
+            result=result,
+            latency_ms=0.0,
+            private=asked.private,
+        )
+
+    def notes_to_summarize(self, raw_transcript: str) -> str | None:
+        """Return the notes text only when the user asked for a summary of it."""
+        command = parse_note_command(raw_transcript)
+        if command is None or command.action != "summarize":
+            return None
+        text = notes_for_summary(self.repository)
+        self.runner.run(
+            "notes", "summarize", lambda: make_result("ok", "notes_summary", "Notes shared.")
+        )
+        return text or None
+
     def route(self, raw_transcript: str) -> FastPathMatch | None:
         """Attempt deterministic local routing; return None to fall through to Vertex AI."""
-        t0 = time.perf_counter()
         normalized = normalize_transcript(raw_transcript)
+        asked = self._open_question if normalized and self.awaiting_answer else None
+        if asked is None:
+            return self._remember_question(self._route_command(raw_transcript, normalized))
+
+        # Order: a clear answer, then a new command, then ask once more
+        self._open_question = None
+        match = self._answer(asked, normalized)
+        wants_text = asked.question.kind == "note_text"
+        if match is None:
+            match = self._route_command(raw_transcript, normalized, exact=wants_text)
+        if match is None and wants_text:
+            command = replace(asked.question.command, text=raw_transcript.strip(" .,"))
+            match = self._reply(asked, self._notes(command))
+        if match is None and not asked.asked_again and len(normalized.split()) <= 3:
+            self._open_question = replace(asked, asked_at=time.monotonic(), asked_again=True)
+            message = f"Sorry, I didn't catch that. {asked.message}"
+            return self._reply(asked, make_result("ok", "question_repeated", message))
+        return self._remember_question(match)
+
+    def _remember_question(self, match: FastPathMatch | None) -> FastPathMatch | None:
+        """Keep the question a command just asked, so the next reply can answer it."""
+        if match is not None and (question := take_question(match.result)) is not None:
+            message = str(match.result["message"])
+            self._open_question = _OpenQuestion(question, message, match.private, time.monotonic())
+        return match
+
+    def _route_command(
+        self, raw_transcript: str, normalized: str, *, exact: bool = False
+    ) -> FastPathMatch | None:
+        """Match a command; with `exact`, do not guess at misheard ones."""
+        t0 = time.perf_counter()
         if not normalized:
             pending = self.confirmation_gate.get_active()
             if pending is not None:
                 self.cancel_pending(reason="silence")
                 return FastPathMatch(
                     tool_name="confirmation_cancelled",
-                    result=make_result(
-                        "ok",
-                        "confirmation_cancelled",
-                        "Cancelled, sir.",
-                        {"cancelled_action": pending.action, "reason": "silence"},
-                    ),
+                    result=self._cancelled(pending, "silence"),
                     latency_ms=(time.perf_counter() - t0) * 1000.0,
                 )
             return None
+
+        # Notes may contain any words, so they are matched first; one also drops a pending question
+        if (note_match := self._match_notes(raw_transcript)) is not None:
+            self.cancel_pending(reason="other_command")
+            return note_match
 
         # Check active confirmation gate first (applies strictly to the direct reply)
         handled, pending_res = self._handle_pending_confirmation(normalized)
         if handled:
             return pending_res
 
-        # Allow single-tool read-only performance metric pairs locally (₹0, <50 ms)
-        if perf_pair := self._match_performance_pair(normalized):
-            return FastPathMatch(
-                tool_name="performance",
-                result=perf_pair,
-                latency_ms=(time.perf_counter() - t0) * 1000.0,
-            )
-
-        # Compound commands ALWAYS fall through to Vertex AI
-        if is_compound_command(normalized):
-            return None
-
-        match_result = self._match_single_intent(normalized)
+        match_result = self._match_command(normalized)
+        if match_result is None and not exact and (corrected := correct_misheard(normalized)):
+            match_result = self._match_command(corrected)
+        if (
+            match_result is None
+            and not exact
+            and (routine_result := self._match_misheard_routine(normalized))
+        ):
+            match_result = ("routine", routine_result)
         if match_result is None:
             return None
 
         tool_name, result = match_result
-        result = self._shorten_confirmation_prompt(result)
+        if tool_name != "routine":  # A routine words its own question
+            result = self._shorten_confirmation_prompt(result)
 
         return FastPathMatch(
             tool_name=tool_name,
             result=result,
             latency_ms=(time.perf_counter() - t0) * 1000.0,
         )
+
+    def _match_command(self, text: str) -> tuple[str, dict[str, Any]] | None:
+        """Match one command; compound ones not known here always go to Vertex AI."""
+        # Single commands that may contain "and" are matched before the compound check
+        if and_match := self._match_with_and(text):
+            return and_match
+        return None if is_compound_command(text) else self._match_single_intent(text)
+
+    def _match_with_and(self, text: str) -> tuple[str, dict[str, Any]] | None:
+        """Match timers ("1 hour and 30 minutes"), routine names and "battery and ram" checks."""
+        if routine_result := self._match_routine(text):
+            return ("routine", routine_result)
+        if command := parse_timer_command(text):
+            return ("timers", self._timers(command))
+        if several := parse_several_timers(text):
+            return (
+                "timers",
+                self.runner.run("timers", "set", lambda: set_several(self.repository, several)),
+            )
+        if perf_pair := self._match_performance_pair(text):
+            return ("performance", perf_pair)
+        return None
+
+    def _match_routine(self, text: str) -> dict[str, Any] | None:
+        """Handle "run study mode", "switch off study mode" and "list my routines"."""
+        if key := self._routine_to_stop(text):
+            return self._stop_routine(key)
+        if re.fullmatch(
+            r"(?:(?:list|show|whats|what are)\s+)?(?:me\s+)?(?:my|the)\s+routines"
+            r"|(?:list|show)\s+routines|(?:what|which) routines do i have",
+            text,
+        ):
+            names = [routine.name for routine in self.routines.routines.values()]
+            if not names:
+                return self._no_routine("You have no routines yet, sir.")
+            return make_result("ok", "routine_list", f"Your routines: {join_phrases(names)}.")
+
+        m = _RUN_ROUTINE.fullmatch(text)
+        if m is None:
+            return None
+        spoken = m.group(1)
+        routine = self.routines.routines.get(short_name(spoken))
+        if routine is not None and (
+            spoken.endswith((" mode", " routine")) or spoken == normalize_transcript(routine.name)
+        ):
+            return self._run_routine(routine)
+        return None
+
+    def _routine_to_stop(self, text: str, cutoff: float = 1.0) -> str | None:
+        """Return the routine named in "switch off study mode", or None."""
+        m = _STOP_ROUTINE.fullmatch(text)
+        if m is None:
+            return None
+        spoken = m.group(1) or m.group(2)
+        routines = self.routines.routines
+        key = closest(short_name(spoken), routines, cutoff)
+        if key is None:
+            return None
+        is_full_name = spoken == normalize_transcript(routines[key].name)
+        return key if is_full_name or spoken.endswith((" mode", " routine")) else None
+
+    def _save_levels(self, routine: Routine) -> None:
+        """Remember the volume and brightness a routine is about to change."""
+        earlier = self._before_routine.get(short_name(routine.name), {})
+        before: dict[str, dict[str, Any]] = {}
+        for tool, read in (("volume", self._volume), ("brightness", self._brightness)):
+            steps = [step for step in routine.steps if step.tool == tool]
+            if not steps:
+                continue
+            now = read("get")[1]["data"]
+            # Started twice: while its level is still in place, keep the original one
+            unchanged = steps[-1].action == "set" and now.get(f"{tool}_percent") == steps[-1].level
+            before[tool] = earlier[tool] if unchanged and tool in earlier else now
+        self._before_routine[short_name(routine.name)] = before
+
+    def _stop_routine(self, key: str) -> dict[str, Any]:
+        """Put the volume and brightness back; apps and media are left alone."""
+        name = self.routines.routines[key].name
+        title = f"{name[:1].upper()}{name[1:]}"
+        before = self._before_routine.pop(key, None)
+        if before is None:
+            return make_result("ok", "routine_stop", f"{title} isn't on, sir.")
+        restored: list[str] = []
+        failed: list[str] = []
+        volume = before.get("volume", {})
+        if (level := volume.get("volume_percent")) is not None:
+            results = [
+                self._volume("set", level)[1],
+                self._volume("mute" if volume.get("muted") else "unmute")[1],
+            ]
+            ok = all(r["status"] == "ok" for r in results)
+            (restored if ok else failed).append(f"the volume to {level}")
+        if (level := before.get("brightness", {}).get("brightness_percent")) is not None:
+            ok = self._brightness("set", level)[1]["status"] == "ok"
+            (restored if ok else failed).append(f"the brightness to {level}")
+        message = f"{title} is off, sir."
+        if restored:
+            message += f" I put {join_phrases(restored)} again."
+        if failed:
+            message += f" I couldn't put back {join_phrases(failed)}."
+        return make_result("error" if failed and not restored else "ok", "routine_stop", message)
+
+    def _match_misheard_routine(self, text: str) -> dict[str, Any] | None:
+        """Handle "run steady mode" for study mode, or a name whose "run" was not heard."""
+        routines = self.routines.routines
+        m = _RUN_ROUTINE.fullmatch(text)
+        if m is None:
+            routine = routines.get(short_name(text))
+            is_full_name = routine is not None and text == normalize_transcript(routine.name)
+            if routine and is_full_name:
+                return self._run_routine(routine)
+            key = self._routine_to_stop(text, cutoff=ROUTINE_MATCH)
+            return self._stop_routine(key) if key else None
+
+        spoken = m.group(1)
+        if is_compound_command(spoken):
+            return None
+        name = re.sub(r" (?:mode|mood|mod|more|routine)$", "", spoken)
+        # Without "mode" or "routine" it may be something else, so it must be closer
+        cutoff = ROUTINE_MATCH if name != spoken else BARE_ROUTINE_MATCH
+        if key := closest(name, routines, cutoff):
+            return self._run_routine(routines[key])
+        if spoken.endswith(" routine"):
+            return self._no_routine(f"I don't have a {spoken}, sir.")
+        return None
+
+    def _no_routine(self, message: str) -> dict[str, Any]:
+        if self.routines.errors:
+            message += " The routines file has mistakes, which are listed when Jarvis starts."
+        return make_result("error", "routine", message, {"errors": list(self.routines.errors)})
+
+    def _run_routine(
+        self, routine: Routine, start: int = 0, *, confirmed: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Run steps in order, pausing at one that needs a yes.
+
+        `confirmed` is the result of the step at `start` when the user has just approved it.
+        """
+        if start == 0 and confirmed is None:
+            self._save_levels(routine)
+        phrases: list[str] = []
+        results: list[dict[str, Any]] = []
+        for index, step in enumerate(routine.steps[start:], start):
+            is_confirmed_step = confirmed is not None and index == start
+            result = confirmed if is_confirmed_step else self._run_step(step)
+            assert result is not None
+            pending = self.confirmation_gate.get_active()
+            if result["status"] == "needs_confirmation" and pending is not None:
+                self._paused_routine = _PausedRoutine(pending, routine, index)
+                self._reprompted_pending = None
+                question = format_confirmation_question(pending)
+                so_far = f"{routine.name}: {join_phrases(phrases)}. " if phrases else ""
+                message = so_far[:1].upper() + so_far[1:] + question
+                return {**result, "message": message, "data": {**result["data"], "steps": results}}
+            phrases.append(step.describe(ok=result["status"] == "ok"))
+            results.append(result)
+        self._paused_routine = None
+        # One skipped step is spoken but is not an alarm; the HUD turns red only if all failed
+        status = "ok" if any(r["status"] == "ok" for r in results) else "error"
+        message = f"{routine.name[:1].upper()}{routine.name[1:]}: {join_phrases(phrases)}."
+        return make_result(status, "routine", message, {"steps": results})
+
+    def _run_step(self, step: RoutineStep) -> dict[str, Any]:
+        """Run one step through the same checked methods as a spoken command."""
+        if step.tool == "volume":
+            return self._volume(step.action, step.level)[1]
+        if step.tool == "brightness":
+            return self._brightness(step.action, step.level)[1]
+        if step.tool == "media_focus":
+            return self._media(step.action)[1]
+        if step.tool == "workspace":
+            return self._open_workspace(str(step.target))[1]
+        match = self._app(step.action, str(step.target))
+        return match[1] if match else self.runner.refuse(f"Unknown app '{step.target}'.")
 
     def _match_performance_pair(self, text: str) -> dict[str, Any] | None:
         """Match combined two-metric read-only status queries locally without hitting Vertex AI."""

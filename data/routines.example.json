@@ -1,0 +1,16 @@
+{
+  "routines": {
+    "study mode": [
+      { "tool": "workspace", "action": "open", "target": "jarvis" },
+      { "tool": "volume", "action": "set", "level": 30 },
+      { "tool": "brightness", "action": "set", "level": 60 },
+      { "tool": "media_focus", "action": "play" }
+    ],
+    "wind down": [
+      { "tool": "media_focus", "action": "pause" },
+      { "tool": "brightness", "action": "set", "level": 20 },
+      { "tool": "apps", "action": "close", "target": "chrome" },
+      { "tool": "volume", "action": "set", "level": 10 }
+    ]
+  }
+}

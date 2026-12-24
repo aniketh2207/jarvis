@@ -50,6 +50,15 @@ def _parse_stt_device(raw: str) -> STTDevice:
     return value  # type: ignore[return-value]
 
 
+def _parse_bool(name: str, default: str) -> bool:
+    value = os.getenv(name, default).strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"{name} must be a boolean, got {value!r}")
+
+
 def _is_loopback_host(host: str) -> bool:
     """Return True only for loopback hostnames/addresses (localhost, 127.0.0.0/8, ::1)."""
     normalized = host.strip().lower()
@@ -61,7 +70,7 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
-def _resolve_db_path(raw: str, root: Path) -> Path:
+def _resolve_path(raw: str, root: Path) -> Path:
     candidate = Path(raw.strip())
     if not candidate.is_absolute():
         candidate = root / candidate
@@ -101,6 +110,10 @@ class Settings:
     chirp_free_tier_chars_per_month: int = CHIRP_FREE_TIER_CHARS_PER_MONTH
     transcript_retention_days: int = 30
     barge_in_enabled: bool = True
+    quiet_media: bool = True
+    echo_cancel: bool = True
+    notes_export_dir: Path | None = None
+    notes_retention_days: int = 0
 
 
 def load_settings(env_path: Path | None = None) -> Settings:
@@ -109,9 +122,9 @@ def load_settings(env_path: Path | None = None) -> Settings:
     if target_env.exists():
         load_dotenv(dotenv_path=target_env, override=False)
 
-    db_path = _resolve_db_path(os.getenv("DB_PATH", "./data/jarvis.db"), PROJECT_ROOT)
+    db_path = _resolve_path(os.getenv("DB_PATH", "./data/jarvis.db"), PROJECT_ROOT)
     stt_device = _parse_stt_device(os.getenv("STT_DEVICE", "cuda"))
-    stt_model = os.getenv("STT_MODEL", "distil-medium.en").strip()
+    stt_model = os.getenv("STT_MODEL", "small.en").strip()
     stt_compute_type = os.getenv("STT_COMPUTE_TYPE", "int8").strip()
 
     audio_sample_rate = int(os.getenv("AUDIO_SAMPLE_RATE", "16000"))
@@ -188,13 +201,11 @@ def load_settings(env_path: Path | None = None) -> Settings:
     if transcript_retention_days < 1:
         raise ValueError("TRANSCRIPT_RETENTION_DAYS must be at least 1")
 
-    raw_barge_in = os.getenv("BARGE_IN_ENABLED", "true").strip().lower()
-    if raw_barge_in in ("1", "true", "yes", "on"):
-        barge_in_enabled = True
-    elif raw_barge_in in ("0", "false", "no", "off"):
-        barge_in_enabled = False
-    else:
-        raise ValueError(f"BARGE_IN_ENABLED must be a boolean, got {raw_barge_in!r}")
+    raw_notes_dir = os.getenv("NOTES_EXPORT_DIR", "").strip()
+    notes_export_dir = _resolve_path(raw_notes_dir, PROJECT_ROOT) if raw_notes_dir else None
+    notes_retention_days = int(os.getenv("NOTES_RETENTION_DAYS", "0"))
+    if notes_retention_days < 0:
+        raise ValueError("NOTES_RETENTION_DAYS cannot be negative (0 keeps notes forever)")
 
     return Settings(
         project_root=PROJECT_ROOT,
@@ -224,5 +235,9 @@ def load_settings(env_path: Path | None = None) -> Settings:
         hud_ws_host=hud_ws_host,
         hud_ws_port=hud_ws_port,
         transcript_retention_days=transcript_retention_days,
-        barge_in_enabled=barge_in_enabled,
+        barge_in_enabled=_parse_bool("BARGE_IN_ENABLED", default="true"),
+        quiet_media=_parse_bool("QUIET_MEDIA", default="true"),
+        echo_cancel=_parse_bool("ECHO_CANCEL", default="true"),
+        notes_export_dir=notes_export_dir,
+        notes_retention_days=notes_retention_days,
     )

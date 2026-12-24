@@ -46,6 +46,22 @@ ACTION_RISKS: dict[tuple[str, str], RiskLevel] = {
     ("performance", "battery_ram"): "read",
     ("performance", "cpu_ram"): "read",
     ("performance", "battery_cpu"): "read",
+    ("timers", "list"): "read",
+    ("timers", "set"): "reversible",
+    ("timers", "add"): "reversible",
+    ("timers", "subtract"): "reversible",
+    ("timers", "change"): "reversible",
+    ("timers", "snooze"): "reversible",
+    ("timers", "rename"): "reversible",
+    ("timers", "cancel"): "reversible",
+    ("notes", "add_note"): "reversible",
+    ("notes", "add_todo"): "reversible",
+    ("notes", "complete_todo"): "reversible",
+    ("notes", "export"): "reversible",
+    ("notes", "list_todos"): "read",
+    ("notes", "list_notes"): "read",
+    ("notes", "read_last"): "read",
+    ("notes", "summarize"): "read",
     ("database", "cost_summary"): "read",
     ("database", "recent_interactions"): "read",
     ("database", "recent_costs"): "read",
@@ -88,11 +104,17 @@ class ToolRunner:
         pending_action: str | None = None,
         pending_kwargs: dict[str, Any] | None = None,
         prompt: str | None = None,
+        always_ask: bool = False,
     ) -> dict[str, Any]:
-        """Run a read or reversible action; hold a destructive one without calling `handler`."""
+        """Run a read or reversible action; hold a destructive one without calling `handler`.
+
+        `always_ask` holds an action that would normally run straight away.
+        """
         risk = get_risk(tool, action, target)
         if risk is None:
             return self.refuse(f"Refused: '{tool} {action}' is not a registered action.")
+        if always_ask:
+            risk = "destructive"
         if risk == "destructive":
             pending = self.confirmation_gate.set_pending(
                 tool_name=tool,

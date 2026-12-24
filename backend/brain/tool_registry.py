@@ -14,13 +14,16 @@ from backend.system_tools.apps import ALLOWED_APPS, manage_app, resolve_app_spec
 from backend.system_tools.brightness import control_brightness
 from backend.system_tools.contracts import ConfirmationGate, make_result
 from backend.system_tools.media_focus import control_media_focus
+from backend.system_tools.notes import NoteCommand, run_note_command
 from backend.system_tools.performance import get_performance_status
+from backend.system_tools.questions import take_question
 from backend.system_tools.risk import ToolRunner
 from backend.system_tools.volume import control_volume
 from backend.system_tools.workspace import open_workspace
 
 _YEAR_MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 _MAX_DB_READ_LIMIT = 25
+_MODEL_NOTE_ACTIONS = frozenset({"add_note", "add_todo", "complete_todo"})
 
 
 def _normalized(value: Any) -> str:
@@ -163,6 +166,27 @@ def build_gemini_tool_declarations(
             },
         ),
         types.FunctionDeclaration(
+            name="write_note",
+            description=(
+                "Save a note or to-do, or mark a to-do or note as done, when the user clearly asks for it. "
+                "You cannot read notes or to-dos."
+            ),
+            parameters_json_schema={
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["add_note", "add_todo", "complete_todo"],
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "The note or to-do in the user's own words.",
+                    },
+                },
+                "required": ["operation", "text"],
+            },
+        ),
+        types.FunctionDeclaration(
             name="read_database",
             description=(
                 "Read-only access to Jarvis's local SQLite database (no SQL or writes allowed). "
@@ -281,11 +305,25 @@ class ToolExecutor:
                 pending_action=f"app_{op}",
                 pending_kwargs={"operation": op, "app_name": spec.canonical},
                 prompt=f"Closing {spec.display_name} needs confirmation.",
+                always_ask=op == "close",  # The model may have guessed, so the user decides
             )
 
         if name == "get_performance_status":
             metric = _normalized(params.get("metric", "summary"))
             return self.runner.run("performance", metric, lambda: get_performance_status(metric))
+
+        if name == "write_note":
+            op = _normalized(params.get("operation", ""))
+            if op not in _MODEL_NOTE_ACTIONS:  # The model may write notes but never read them
+                return self.runner.refuse("The model can only add notes or complete to-dos.")
+            command = NoteCommand(op, str(params.get("text", "")).strip())  # type: ignore[arg-type]
+            result = self.runner.run(
+                "notes",
+                op,
+                lambda: run_note_command(self.repository, command, show_text=False),
+            )
+            take_question(result)  # Only for local replies; the model asks its own
+            return result
 
         if name == "read_database":
             query_type = _normalized(params.get("query_type", ""))

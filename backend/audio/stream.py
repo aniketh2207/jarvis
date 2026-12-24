@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import queue
 import threading
+import time
+from collections import deque
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 if TYPE_CHECKING:
     import sounddevice as sd
+
+
+CLOCK_WINDOW_FRAMES = 32  # About 1 second
+CLOCK_TOLERANCE_S = 0.01
 
 
 class SingleAudioStream:
@@ -39,12 +45,16 @@ class SingleAudioStream:
         self._ring_pos = 0
         self._ring_filled = 0
         self._ring_lock = threading.Lock()
-        self._frame_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=300)
+        self._frame_queue: queue.Queue[tuple[np.ndarray, int]] = queue.Queue(maxsize=300)
         self._stream: Any = None
         self._muted = False
         self._wake_only = False
         self.overflow_count = 0
         self.dropped_frames = 0
+        self._captured_samples = 0
+        self._clock_offset = 0.0
+        self._recent_offsets: deque[float] = deque(maxlen=CLOCK_WINDOW_FRAMES)
+        self.last_frame_start = 0  # When the last frame read began, in samples of perf_counter
 
     @property
     def wake_only_mode(self) -> bool:
@@ -60,6 +70,7 @@ class SingleAudioStream:
     ) -> None:
         if status:
             self.overflow_count += 1
+        frame_start = self._place_on_clock(frames)
         if self._muted:
             return
 
@@ -84,7 +95,7 @@ class SingleAudioStream:
                     self._ring_filled = min(cap, self._ring_filled + n)
 
         try:
-            self._frame_queue.put_nowait(pcm)
+            self._frame_queue.put_nowait((pcm, frame_start))
         except queue.Full:
             # Drop oldest frame so PortAudio callback never blocks
             try:
@@ -92,10 +103,25 @@ class SingleAudioStream:
             except queue.Empty:
                 pass
             try:
-                self._frame_queue.put_nowait(pcm)
+                self._frame_queue.put_nowait((pcm, frame_start))
             except queue.Full:
                 pass
             self.dropped_frames += 1
+
+    def _place_on_clock(self, frames: int) -> int:
+        """Return when a frame began, without the jitter in when Windows delivers it.
+
+        Samples are counted at a steady rate, and the earliest recent delivery sets the clock. It
+        is only moved for a real change, since the echo canceller must relearn after a jump.
+        """
+        self._captured_samples += frames
+        self._recent_offsets.append(
+            time.perf_counter() - self._captured_samples / self.sample_rate
+        )
+        earliest = min(self._recent_offsets)
+        if abs(earliest - self._clock_offset) > CLOCK_TOLERANCE_S:
+            self._clock_offset = earliest
+        return round(self._clock_offset * self.sample_rate) + self._captured_samples - frames
 
     def start(self) -> None:
         """Open and start the single 16 kHz mono microphone input stream."""
@@ -103,6 +129,7 @@ class SingleAudioStream:
             return
         import sounddevice as sd
 
+        self._recent_offsets.clear()
         self._stream = sd.InputStream(
             samplerate=self.sample_rate,
             channels=self.channels,
@@ -176,9 +203,10 @@ class SingleAudioStream:
     def read_frame(self, timeout: float = 0.5) -> np.ndarray | None:
         """Read the next int16 PCM frame from the queue, or None on timeout."""
         try:
-            return self._frame_queue.get(timeout=timeout)
+            frame, self.last_frame_start = self._frame_queue.get(timeout=timeout)
         except queue.Empty:
             return None
+        return frame
 
     def snapshot_ring(self) -> np.ndarray:
         """Return a copy of the pre-roll ring buffer as a 1D int16 numpy array."""

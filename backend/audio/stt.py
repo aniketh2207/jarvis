@@ -6,6 +6,7 @@ import logging
 import os
 import sys
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -16,10 +17,18 @@ logger = logging.getLogger(__name__)
 DEFAULT_WHISPER_INITIAL_PROMPT = (
     "Jarvis, Hey Jarvis, go to sleep, stand by, at ease, take five, take a break, "
     "all right, thank you, volume, mute, unmute, brightness, play, pause, next track, "
-    "previous track, lock screen, Focus Assist, open workspace, in the background, "
+    "previous track, lock the screen, Focus Assist, open workspace, in the background, "
+    "set a timer, add minutes, snooze, cancel the timer, remind me, take a note, "
+    "add buy milk to my to-do list, my to-dos, mark done, summarize my notes, "
     "Cursor, VS Code, Chrome, Edge, Notepad, Calculator, File Explorer, "
     "Windows Terminal, Task Manager, CPU, RAM, disk, battery, cost summary."
 )
+
+
+def build_vocabulary_hint(routine_names: Iterable[str] = ()) -> str:
+    """Return the words Whisper should expect, including the user's routine names."""
+    routines = "".join(f" Run {name}." for name in routine_names)
+    return DEFAULT_WHISPER_INITIAL_PROMPT + routines
 
 
 def _is_onnx_asr_model(model_name: str) -> bool:
@@ -57,7 +66,7 @@ class SpeechToText:
 
     def __init__(
         self,
-        model_name: str = "distil-medium.en",
+        model_name: str = "small.en",
         device: str = "cuda",
         compute_type: str = "int8",
         beam_size: int = 3,

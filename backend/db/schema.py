@@ -49,6 +49,24 @@ CREATE TABLE IF NOT EXISTS tool_audit (
     status TEXT NOT NULL CHECK (status IN ('ok', 'error', 'unsupported', 'needs_confirmation'))
 );
 
+CREATE TABLE IF NOT EXISTS timers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label TEXT,
+    is_reminder INTEGER NOT NULL DEFAULT 0 CHECK (is_reminder IN (0, 1)),
+    duration_s INTEGER NOT NULL,
+    due_at REAL NOT NULL,  -- Unix time
+    announcements INTEGER NOT NULL DEFAULT 0,
+    next_announce_at REAL  -- NULL once only the HUD should show it
+);
+
+CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN ('note', 'todo')),
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    done_at TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_interactions_timestamp
     ON interactions(timestamp);
 

@@ -64,6 +64,7 @@ def test_every_action_offered_to_the_model_has_a_risk_level() -> None:
         "manage_app": ("apps", "operation"),
         "get_performance_status": ("performance", "metric"),
         "read_database": ("database", "query_type"),
+        "write_note": ("notes", "operation"),
     }
     for declaration in build_gemini_tool_declarations().function_declarations:
         if declaration.name == "open_workspace":
@@ -113,12 +114,17 @@ def test_destructive_action_never_runs_without_yes(
 
 
 @pytest.mark.parametrize("app", sorted(set(ALLOWED_APPS) - ASKS_BEFORE_CLOSING))
-def test_reversible_close_runs_immediately_from_both_paths(jarvis: _Jarvis, app: str) -> None:
+def test_reversible_close_runs_at_once_for_the_user_but_not_the_model(jarvis: _Jarvis, app: str) -> None:
     spoken = app.replace("_", " ")
     assert jarvis.router.route(f"close {spoken}") is not None
-    jarvis.executor.execute("manage_app", {"operation": "close", "app_name": spoken})
-    assert len(jarvis.calls) == 2
+    assert len(jarvis.calls) == 1
     assert jarvis.gate.get_active() is None
+
+    guessed = jarvis.executor.execute("manage_app", {"operation": "close", "app_name": spoken})
+    assert guessed["status"] == "needs_confirmation"
+    assert len(jarvis.calls) == 1
+    jarvis.router.route("yes")
+    assert len(jarvis.calls) == 2
 
 
 def test_tool_blocks_destructive_close_even_without_the_checkpoint() -> None:
@@ -177,3 +183,11 @@ def test_audit_log_has_no_transcript_column_and_failures_are_logged(jarvis: _Jar
     finally:
         conn.close()
     assert columns == {"id", "timestamp", "tool", "action", "risk", "confirmed", "status"}
+
+
+def test_a_second_destructive_request_replaces_the_first(jarvis: _Jarvis) -> None:
+    jarvis.router.route("close chrome")
+    second = jarvis.router.route("close edge")
+    assert second is not None and second.result["message"] == "Close Edge? Yes or no."
+    jarvis.router.route("yes")
+    assert jarvis.calls == [("close", "edge", True)]

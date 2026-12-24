@@ -49,10 +49,15 @@ Key settings:
 - `GOOGLE_CLOUD_PROJECT`: your GCP project ID.
 - `VERTEX_MODEL`: defaults to `gemini-3.5-flash-lite` (`thinking_level=minimal`).
 - `VERTEX_DAILY_CAP`: daily request circuit breaker (default `100`, reset by local calendar day).
+- `STT_MODEL`: default `small.en`, which also receives a list of Jarvis words and your routine names.
 - `STT_DEVICE`: `cuda` (default, <1.2 GB VRAM) or `cpu` fallback.
 - `SPEECH_START_TIMEOUT_S`: seconds after the wake chime to start speaking (default `2.5`).
 - `BARGE_IN_ENABLED`: allow interrupting spoken replies with the wake word on the single mic stream (default `true`; set `false` if loud speakers self-trigger).
+- `QUIET_MEDIA`: mute and pause other apps whenever Jarvis is not on standby (default `true`).
+- `ECHO_CANCEL`: remove the speakers' sound from the mic while waiting for the wake word (default `true`; it needs a few seconds of media to learn the room).
 - `TRANSCRIPT_RETENTION_DAYS`: older transcript/error text is redacted at startup while preserving `cost_ledger` totals (default `30`).
+- `NOTES_EXPORT_DIR`: folder for "export my notes" and `--export-notes` (empty turns exporting off).
+- `NOTES_RETENTION_DAYS`: delete notes and finished to-dos after this many days (default `0`, keep them; open to-dos always stay).
 - `HUD_WS_HOST` / `HUD_WS_PORT`: loopback-only WebSocket bind address (default `127.0.0.1:8765`; non-loopback hosts are rejected).
 
 ## Running
@@ -78,6 +83,22 @@ python -m backend.main --list-workspaces
 python -m backend.main --list-devices
 ```
 
+### Routines (optional)
+
+Copy `data/routines.example.json` to `data/routines.json`, edit it, and restart Jarvis. Mistakes in the file are listed at startup, and only the routines containing them are skipped.
+
+A routine is a list of steps run in order:
+
+| `tool` | `action` | Also needs |
+| --- | --- | --- |
+| `volume` | `set`, `increase`, `decrease`, `mute`, `unmute` | `level` (0 to 100), except for mute and unmute |
+| `brightness` | `set`, `increase`, `decrease` | `level` (0 to 100) |
+| `media_focus` | `play`, `pause`, `play_pause`, `next_track`, `prev_track`, `stop_media`, `focus_assist`, `lock_screen` | |
+| `workspace` | `open` | `target`: a registered workspace |
+| `apps` | `open`, `close` | `target`: an allowlisted app |
+
+A step that would normally ask first, such as closing Chrome, still asks. Any answer other than yes stops the routine there.
+
 ### Floating HUD (optional)
 
 ```powershell
@@ -95,6 +116,9 @@ The HUD window intentionally uses `focus: false` and `WS_EX_NOACTIVATE` so it ne
 - **Brightness:** "set brightness to 60", "increase brightness", "dim screen" (multi-monitor step preserves each monitor's own offset)
 - **Media:** "play", "pause", "play pause", "next track", "previous track", "stop music"
 - **Apps & Workspaces:** "open notepad", "open jarvis workspace", "close Chrome" (destructive actions require direct yes/no confirmation within 8 seconds)
+- **Timers & reminders:** "set a timer for 10 minutes", "remind me to drink water in 30 minutes", "how long is left", "add 5 minutes to the timer", "change the timer to 20 minutes", "rename the timer to pasta", "snooze", "cancel the timer"
+- **Notes & to-dos:** "note that the wifi code changed", "add buy milk to my to-do list", "what are my to-dos", "mark buy milk done" (also finds notes), "what are my notes", "read my last note", "export my notes", "summarize my notes"
+- **Routines:** "run study mode", "start my study routine", "switch off study mode" (puts volume and brightness back), "what routines do I have"
 - **Status:** "system status", "cpu usage", "check battery and ram usage"
 - **Compound / open-ended:** routed to Vertex AI with the last 4 text exchanges (2-minute idle expiry, RAM only)
 
@@ -102,8 +126,11 @@ The HUD window intentionally uses `focus: false` and `WS_EX_NOACTIVATE` so it ne
 
 - Every tool action has a risk level (`read`, `reversible`, `destructive`) in `backend/system_tools/risk.py`; actions without one are refused.
 - Destructive actions (locking the screen, closing a browser, Terminal or Notepad) use a Python-only confirmation gate that the LLM cannot bypass. Confirmations apply strictly to the reply immediately following the question.
-- No raw microphone audio or TTS audio is ever written to disk.
+- No raw microphone, speaker or TTS audio is ever written to disk.
 - No LLM-generated strings are ever passed to shell commands or PowerShell.
+- Timers and reminders are stored only in the local database and deleted once answered or cancelled. A finished one is spoken when Jarvis is idle, repeated once after 60 seconds, then shown on the HUD until dismissed. Reminder words are sent to Google Cloud to be spoken.
+- While Jarvis is listening, thinking or speaking, every app making sound is muted and players that support Windows media controls are paused (others, such as VLC, keep playing silently). This includes calls. Both are undone on standby. Muted apps are listed in `data/muted_apps.json` for that moment so they can be unmuted after a crash.
+- Notes and to-dos stay in the local database and out of the command history. The AI model sees them only when you say "summarize my notes". Reading them aloud sends those words to Google Cloud Text-to-Speech.
 - Tool calls are logged to the `tool_audit` table (tool, action, risk, confirmed, status) with no transcript text.
 - Old transcript text is redacted after `TRANSCRIPT_RETENTION_DAYS` without deleting rows needed for cost accounting.
 - The local daemon refuses non-loopback bind addresses and clamps `/recent` limits to `1-50`.
