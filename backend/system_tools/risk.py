@@ -63,6 +63,7 @@ ACTION_RISKS: dict[tuple[str, str], RiskLevel] = {
     ("notes", "read_last"): "read",
     ("notes", "summarize"): "read",
     ("web", "search"): "read",
+    ("screen", "capture"): "read",  # Also asks once per start, see FastPathRouter
     ("database", "cost_summary"): "read",
     ("database", "recent_interactions"): "read",
     ("database", "recent_costs"): "read",

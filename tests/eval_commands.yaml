@@ -18,6 +18,7 @@ minimum_accuracy:
   noisy: 1.0
   goodbye: 1.0
   no_action: 1.0
+  screen: 1.0
   model: 1.0
 
 cases:
@@ -123,6 +124,16 @@ cases:
     - {say: "...", route: none}
     - {say: "Okay.", route: none}
     - {say: "Thanks for watching!", route: none}
+
+  screen:  # The first question after a start asks before a picture is taken
+    - {say: "What's on my screen?", tool: screen, action: capture, args: {area: screen}, asks: true}
+    - {say: "Can you read my screen", tool: screen, action: capture, args: {area: screen}, asks: true}
+    - {say: "Explain this error.", tool: screen, action: capture, args: {area: window}, asks: true}
+    - {say: "What does this error mean?", tool: screen, action: capture, args: {area: window}, asks: true}
+    - {say: "How do I fix the error?", tool: screen, action: capture, args: {area: window}, asks: true}
+    - {say: "How do I clean my screen?", route: model}
+    - {say: "What's the screen resolution of an iPad?", route: model}
+    - {say: "What is the code for France?", route: model}
 
   model:
     - {say: "What's the capital of France?", route: model}

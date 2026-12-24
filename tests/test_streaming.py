@@ -12,6 +12,7 @@ import pytest
 
 from backend.audio.tts import ChirpTTS
 from backend.brain.circuit_breaker import DailyCapExceededError, DailyCircuitBreaker
+from backend.brain.private_context import PrivateContext
 from backend.brain.streaming import SentenceSplitter, StreamedReply
 from backend.brain.tool_registry import ToolExecutor
 from backend.brain.vertex_client import VertexBrainClient
@@ -125,7 +126,7 @@ def test_a_failed_stream_is_reported(repo: JarvisRepository, pieces_before: int)
 def test_the_daily_cap_still_applies(repo: JarvisRepository) -> None:
     brain = _brain(repo, lambda **_kw: pytest.fail("The model was called"), cap=0)
     reply = StreamedReply(
-        lambda put: brain.generate_reply("hi", private_context="x", on_sentence=put), timeout_s=2.0
+        lambda put: brain.generate_reply("hi", private_context=PrivateContext("notes", "x"), on_sentence=put), timeout_s=2.0
     )
     assert reply.wait_for_first() is False
     with pytest.raises(DailyCapExceededError):

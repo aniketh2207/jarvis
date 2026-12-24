@@ -173,6 +173,7 @@ class HudEventBroadcaster:
         self._recent_provider: Callable[[int], list[dict[str, Any]]] | None = None
         self._extras_provider: Callable[[], dict[str, Any]] | None = None
         self._last_audio_emit: float = 0.0
+        self._private_use: str = ""
         self.manual_trigger_event = threading.Event()
         self.stop_event = threading.Event()
 
@@ -232,6 +233,7 @@ class HudEventBroadcaster:
                 "type": "state",
                 "state": self._current_state,
                 "detail": self._current_detail,
+                "private_use": self._private_use,
                 "timestamp": _utc_now_iso(),
             }
 
@@ -274,6 +276,12 @@ class HudEventBroadcaster:
         }
         self._dispatch(payload)
         return payload
+
+    def emit_private_use(self, what: str) -> None:
+        """Show that the screen or clipboard is being used; an empty string hides it again."""
+        with self._state_lock:
+            self._private_use = what
+        self._dispatch({"type": "private_use", "what": what})
 
     def emit_audio_level(self, level: float, source: str = "mic") -> None:
         """Emit throttled (~20 Hz) normalized audio energy [0.0..1.0] for HUD waveform rings."""

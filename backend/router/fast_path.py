@@ -6,13 +6,19 @@ import re
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+from backend.brain.private_context import (
+    NOTES_INSTRUCTION,
+    SCREEN_INSTRUCTION,
+    PrivateContext,
+)
 from backend.db.repository import JarvisRepository
 from backend.router.answers import NEVER_MIND, answer_question
 from backend.router.corrections import closest, correct_misheard
 from backend.router.note_commands import parse_note_command
 from backend.router.normalizer import is_compound_command, normalize_transcript
+from backend.router.screen_questions import parse_screen_question
 from backend.router.timer_commands import parse_several_timers, parse_timer_command
 from backend.router.web_questions import needs_web
 from backend.system_tools.apps import manage_app, resolve_app_spec
@@ -30,6 +36,7 @@ from backend.system_tools.routines import (
     join_phrases,
     short_name,
 )
+from backend.system_tools.screen import ScreenArea, capture_png
 from backend.system_tools.timers import TimerCommand, run_timer_command, set_several
 from backend.system_tools.volume import control_volume
 from backend.system_tools.workspace import open_workspace
@@ -150,6 +157,7 @@ class FastPathRouter:
         notes_export_dir: Path | None = None,
         routines: RoutineBook | None = None,
         web_daily_cap: int | None = None,
+        screen_questions: bool = True,
     ) -> None:
         """`web_daily_cap` is None when answers from the web are switched off."""
         self.repository = repository
@@ -159,6 +167,11 @@ class FastPathRouter:
         self.routines = routines or RoutineBook()
         self.web_daily_cap = web_daily_cap
         self._last_web_question: float | None = None
+        self.screen_questions = screen_questions
+        self._may_look_at_screen = False  # Asked once each time Jarvis is started
+        self._private: PrivateContext | None = None
+        # Told what is being taken from the PC, so the HUD can show it
+        self.on_private_use: Callable[[str], None] = lambda _what: None
         self._paused_routine: _PausedRoutine | None = None
         self._before_routine: dict[str, dict[str, dict[str, Any]]] = {}
         self._open_question: _OpenQuestion | None = None
@@ -256,8 +269,46 @@ class FastPathRouter:
             ),
         )
 
-    @staticmethod
-    def _execute_pending(pending: PendingConfirmation) -> dict[str, Any]:
+    def _look_at_screen(self, area: ScreenArea, question: str) -> tuple[str, dict[str, Any]]:
+        """Take a picture for the model, asking first the first time."""
+        if not self.screen_questions:
+            message = "Looking at the screen is switched off, sir."
+            return ("screen", make_result("unsupported", "screen_capture", message))
+        return (
+            "screen",
+            self.runner.run(
+                "screen",
+                "capture",
+                lambda: self._capture_screen(area, question),
+                pending_kwargs={"area": area, "question": question},
+                prompt="That sends a picture of your screen to Google, sir. Go ahead?",
+                always_ask=not self._may_look_at_screen,
+            ),
+        )
+
+    def _capture_screen(self, area: ScreenArea, question: str) -> dict[str, Any]:
+        self.on_private_use("screen")
+        try:
+            picture = capture_png(area)
+        except OSError as exc:
+            self.on_private_use("")
+            return make_result(
+                "error", "screen_capture", "I couldn't take a picture of the screen, sir.",
+                {"reason": str(exc)},
+            )
+        self._private = PrivateContext(
+            "screen", SCREEN_INSTRUCTION, question=question, image_png=picture
+        )
+        return make_result("ok", "screen_capture", "Looking at the screen, sir.")
+
+    def take_private_context(self, raw_transcript: str) -> PrivateContext | None:
+        """Hand over, once, what the user asked the model to look at."""
+        private, self._private = self._private, None
+        if private is None and (notes := self.notes_to_summarize(raw_transcript)):
+            private = PrivateContext("notes", NOTES_INSTRUCTION, text=notes)
+        return private
+
+    def _execute_pending(self, pending: PendingConfirmation) -> dict[str, Any]:
         """Carry out a confirmed action; tools not listed here are refused."""
         if pending.tool_name == "media_focus":
             return control_media_focus(pending.kwargs["action"], _python_confirmed=True)
@@ -267,6 +318,9 @@ class FastPathRouter:
                 pending.kwargs["app_name"],
                 _python_confirmed=True,
             )
+        if pending.tool_name == "screen":
+            self._may_look_at_screen = True
+            return self._capture_screen(pending.kwargs["area"], pending.kwargs["question"])
         return make_result(
             "error",
             pending.action,
@@ -297,6 +351,8 @@ class FastPathRouter:
         if is_confirm:
             self._reprompted_pending = None
             res = self.runner.run_confirmed(lambda: self._execute_pending(pending))
+            if self._private is not None:  # Approved, so the model answers the question now
+                return (True, None)
             if (paused := self._paused_at(pending)) is not None:
                 res = self._run_routine(paused.routine, paused.step_index, confirmed=res)
             return (
@@ -500,6 +556,7 @@ class FastPathRouter:
 
     def route(self, raw_transcript: str) -> FastPathMatch | None:
         """Attempt deterministic local routing; return None to fall through to Vertex AI."""
+        self._private = None
         normalized = normalize_transcript(raw_transcript)
         asked = self._open_question if normalized and self.awaiting_answer else None
         if asked is None:
@@ -511,6 +568,8 @@ class FastPathRouter:
         wants_text = asked.question.kind == "note_text"
         if match is None:
             match = self._route_command(raw_transcript, normalized, exact=wants_text)
+            if self._private is not None:
+                return None
         if match is None and wants_text:
             command = replace(asked.question.command, text=raw_transcript.strip(" .,"))
             match = self._reply(asked, self._notes(command))
@@ -554,6 +613,10 @@ class FastPathRouter:
             return pending_res
 
         match_result = self._match_command(normalized)
+        if match_result is None and not exact and (area := parse_screen_question(normalized)):
+            match_result = self._look_at_screen(area, raw_transcript)
+            if self._private is not None:
+                return None
         if match_result is None and not exact and (corrected := correct_misheard(normalized)):
             match_result = self._match_command(corrected)
         if (

@@ -6,12 +6,13 @@ from typing import Any
 
 import pytest
 
+from backend.router import fast_path
 from backend.system_tools import apps, media_focus, workspace
 
 
 @pytest.fixture(autouse=True)
 def block_real_desktop_actions(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Stop any test from opening or closing real apps, or pressing media keys."""
+    """Stop any test from acting on real apps, pressing media keys or taking a real picture."""
 
     def _blocked(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("Test tried to act on the real desktop")
@@ -19,6 +20,7 @@ def block_real_desktop_actions(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(apps, "_send_wm_close_to_pids", _blocked)
     monkeypatch.setattr(apps, "launch_win32_no_focus", _blocked)
     monkeypatch.setattr(workspace, "launch_win32_no_focus", _blocked)
+    monkeypatch.setattr(fast_path, "capture_png", _blocked)
     monkeypatch.setattr(media_focus, "_send_virtual_key", _blocked)
 
 

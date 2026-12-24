@@ -114,7 +114,8 @@ class _Jarvis:
         )
         if pending := self.gate.get_active():
             assert self.done == [], "A destructive action ran before the user said yes"
-            args = {"app": pending.kwargs["app_name"]} if "app_name" in pending.kwargs else {}
+            names = {"app_name": "app", "area": "area"}
+            args = {names[key]: pending.kwargs[key] for key in names if key in pending.kwargs}
             action = pending.risk_action or pending.action
             return {"tool": pending.tool_name, "action": action, "args": args, "asks": True}
         if not self.done:
