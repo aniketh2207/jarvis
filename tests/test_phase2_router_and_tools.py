@@ -775,3 +775,16 @@ def test_media_play_and_pause_check_playback_state(
     router.route("pause")
     router.route("play pause")
     assert routed_actions == ["play", "pause", "play_pause"]
+
+
+def test_settings_opens_through_its_windows_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.system_tools import apps
+
+    launched: list[tuple[str, str]] = []
+    monkeypatch.setattr(apps, "_resolve_executable", lambda spec: spec.candidate_paths[0])
+    monkeypatch.setattr(
+        apps, "launch_win32_no_focus", lambda exe, args, **_kw: launched.append((exe, args)) or 1
+    )
+    assert apps.manage_app("open", "settings")["status"] == "ok"
+    assert apps.manage_app("open", "notepad")["status"] == "ok"
+    assert launched[0][1] == "ms-settings:" and launched[1][1] == ""

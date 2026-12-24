@@ -63,6 +63,9 @@ ACTION_RISKS: dict[tuple[str, str], RiskLevel] = {
     ("notes", "read_last"): "read",
     ("notes", "summarize"): "read",
     ("web", "search"): "read",
+    ("location", "read"): "read",
+    ("location", "set"): "reversible",
+    ("location", "forget"): "reversible",
     ("clipboard", "read"): "read",
     ("clipboard", "summarize"): "read",
     ("clipboard", "rewrite"): "reversible",
@@ -80,6 +83,7 @@ TARGET_RISKS: dict[tuple[str, str, str], RiskLevel] = {
     ("apps", "close", "calculator"): "reversible",
     ("apps", "close", "explorer"): "reversible",
     ("apps", "close", "task_manager"): "reversible",
+    ("apps", "close", "settings"): "reversible",
     # Editors auto-save, so closing them does not lose work.
     ("apps", "close", "vscode"): "reversible",
     ("apps", "close", "cursor"): "reversible",

@@ -324,6 +324,7 @@ def _process_transcript(
             reply_options["private_context"] = private
         elif fast_path is not None and fast_path.take_web_question(transcript):
             reply_options["use_web"] = True
+            reply_options["home_location"] = fast_path.place_for(transcript)
         # Without tools it cannot act on the PC, so it can be spoken while it is being written
         if private is not None and private.finish is None:
             streamed = StreamedReply(
@@ -623,7 +624,7 @@ _THANKS = re.compile(
     r"^(?:thank you|thanks|(?:good|great|nice|excellent) (?:work|job)|well done)(?: jarvis)? (?=\w)"
 )
 # "Take a break" as speech recognition has written it, once as "Pause, break, take a fight"
-_TAKE_A_BREAK = re.compile(r"(?:(?:pause|break) )*take a (?:break|brake|fight)")
+_TAKE_A_BREAK = re.compile(r"(?:(?:pause|break) )*take a (?:break|brake|fight|five|5)")
 
 
 def is_dismissal_or_noise(transcript: str) -> tuple[bool, str]:
@@ -1315,6 +1316,11 @@ def run_voice_loop(
 
                 # Multi-turn follow-up window (up to 8s for pending confirmation; immediate on barge-in)
                 while max_turns <= 0 or turns < max_turns:
+                    # Media only plays on standby, so do not keep the user waiting for it
+                    if fast_path is not None and fast_path.take_play_request():
+                        if not was_interrupted:
+                            print("  [media] play -> sleep")
+                            break
                     awaiting_confirm = (
                         fast_path is not None
                         and fast_path.confirmation_gate.get_active() is not None

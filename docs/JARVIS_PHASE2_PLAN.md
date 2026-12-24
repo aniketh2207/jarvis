@@ -84,6 +84,26 @@ P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10. Do P1 before adding more tools.
 
 **Result:** Done on 2026-12-24, off until `SPOKEN_ALERTS=true` (`backend/system_tools/alerts.py`). Says when the battery is under 15% and unplugged, or the Windows drive has under 10 GB free. Checked every 30 s only while Jarvis waits for the wake word, so an alert cannot interrupt a command, reply or follow-up window; each is said at most once an hour (counted from each start) and never in `QUIET_HOURS` (default 22:00-07:00). Finished timers were already spoken since P2. They stay on and ignore quiet hours, because the user set them on purpose. Not verified: a real low battery or full disk, mic and speakers.
 
+## P11. Fixes from the P5 to P10 live test
+> Media stays paused after "play the media", the weather assumes New York, "open settings" is refused, and live facts are sometimes made up.
+
+**Result:** Done on 2026-12-24. Media only plays on standby, so after "play the media" Jarvis now replies and goes straight there instead of listening for a follow-up. "My location is ..." is saved in the local database (`backend/router/location_commands.py`) and sent only with a web question about where the user is; without one, Jarvis asks for the place instead of letting the search guess. Settings was not in the list of allowed apps; it opens through its `ms-settings:` link. Box office questions and follow-ups starting with "or" use the web, and the model is told never to state live facts it did not look up. In 24 real web questions the model skipped the search once, so Jarvis now asks once more before giving up. Not verified: by voice.
+
+## P12. Edit, delete and undo notes
+> Delete notes and to-dos by words, number or "those two", always after a yes. Edit them, add to them, and undo the last change. All local.
+
+**Result:**
+
+## P13. Screen follow-up questions
+> Keep the last picture in memory for about two minutes, so "what does the second line say?" works without a new one. Add "copy that error", which puts text from the screen on the clipboard.
+
+**Result:**
+
+## P14. Watch Mode
+> A built-in routine started with "start watch mode", with what to look for ("tell me when the download finishes"). Asks once, then compares pictures of the active window on the PC every few seconds and sends one to the model only when something changed. Speaks only on a match. Ends on "stop watch mode", when done, or after a time limit. Has its own daily picture limit, keeps the red HUD bar on, and never writes a picture to disk. Do P13 first.
+
+**Result:**
+
 ---
 
 ## Real-device checks

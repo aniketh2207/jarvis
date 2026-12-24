@@ -27,6 +27,8 @@ class AppSpec:
     process_names: tuple[str, ...]
     candidate_paths: tuple[str, ...]
     which_names: tuple[str, ...]
+    arguments: str = ""
+    hosted_title: str | None = None  # Windows shows some of its own apps inside a shared host
 
 
 def _expand_candidates(*raw_paths: str) -> tuple[str, ...]:
@@ -47,6 +49,7 @@ ALLOWED_APPS: dict[str, AppSpec] = {
         process_names=("CalculatorApp.exe", "calc.exe"),
         candidate_paths=(r"C:\Windows\System32\calc.exe",),
         which_names=("calc.exe",),
+        hosted_title="Calculator",
     ),
     "explorer": AppSpec(
         canonical="explorer",
@@ -70,6 +73,16 @@ ALLOWED_APPS: dict[str, AppSpec] = {
         process_names=("Taskmgr.exe",),
         candidate_paths=(r"C:\Windows\System32\Taskmgr.exe",),
         which_names=("Taskmgr.exe",),
+    ),
+    "settings": AppSpec(
+        canonical="settings",
+        display_name="Settings",
+        process_names=("SystemSettings.exe",),
+        # Windows only opens Settings through its link, not by starting SystemSettings.exe
+        candidate_paths=(r"C:\Windows\explorer.exe",),
+        which_names=("explorer.exe",),
+        arguments="ms-settings:",
+        hosted_title="Settings",
     ),
     "vscode": AppSpec(
         canonical="vscode",
@@ -127,6 +140,10 @@ APP_ALIASES: dict[str, str] = {
     "wt": "terminal",
     "task manager": "task_manager",
     "taskmgr": "task_manager",
+    "settings": "settings",
+    "windows settings": "settings",
+    "system settings": "settings",
+    "pc settings": "settings",
     "vscode": "vscode",
     "vs code": "vscode",
     "visual studio code": "vscode",
@@ -305,7 +322,7 @@ def manage_app(
                 {"app": spec.canonical},
             )
         try:
-            pid = launch_win32_no_focus(exe, minimized=False)
+            pid = launch_win32_no_focus(exe, spec.arguments, minimized=False)
             return make_result(
                 "ok",
                 "app_open",
@@ -350,14 +367,13 @@ def manage_app(
         class_filter = frozenset({"CabinetWClass"}) if spec.canonical == "explorer" else None
         closed_count = _send_wm_close_to_pids(matching_pids, class_names=class_filter)
 
-        # Windows 11 UWP Calculator top-level windows are hosted by ApplicationFrameHost.exe.
-        if closed_count == 0 and spec.canonical == "calculator":
+        if closed_count == 0 and spec.hosted_title is not None:
             host_pids = _find_pids_by_name({"applicationframehost.exe"})
             if host_pids:
                 closed_count = _send_wm_close_to_pids(
                     host_pids,
                     class_names=frozenset({"ApplicationFrameWindow"}),
-                    exact_titles=frozenset({"Calculator"}),
+                    exact_titles=frozenset({spec.hosted_title}),
                 )
 
         if closed_count == 0:

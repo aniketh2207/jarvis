@@ -364,6 +364,22 @@ class JarvisRepository:
             (cutoff, cutoff),
         )
 
+    # ------------------------------------------------------------------
+    # Preferences set by voice
+    # ------------------------------------------------------------------
+    def get_preference(self, name: str) -> str | None:
+        rows = self._read("SELECT value FROM preferences WHERE name = ?", (name,))
+        return str(rows[0]["value"]) if rows else None
+
+    def set_preference(self, name: str, value: str | None) -> None:
+        """Save a preference; None removes it."""
+        if value is None:
+            self._write("DELETE FROM preferences WHERE name = ?", (name,))
+        else:
+            self._write(
+                "INSERT OR REPLACE INTO preferences (name, value) VALUES (?, ?)", (name, value)
+            )
+
     def list_recent_errors(self, limit: int = 10) -> list[dict[str, Any]]:
         """Return the most recent failed or unsupported interactions ordered newest-first."""
         conn = get_connection(self.db_path)

@@ -17,6 +17,7 @@ from backend.config import load_settings
 from backend.db.repository import JarvisRepository
 from backend.main import process_transcript
 from backend.router.fast_path import FastPathRouter
+from backend.router.location_commands import parse_location_command
 from backend.router.normalizer import normalize_transcript
 from backend.router.web_questions import needs_web
 from backend.system_tools.contracts import ConfirmationGate
@@ -35,6 +36,8 @@ from backend.system_tools.contracts import ConfirmationGate
         "What's the latest version of Python?",
         "When is the next Avatar movie coming out? Check online.",
         "Dollar to rupee exchange rate",
+        "What is the opening collection of doomsday?",
+        "What's the weather in my city?",
     ],
 )
 def test_questions_that_need_the_web(spoken: str) -> None:
@@ -144,13 +147,48 @@ def test_a_web_answer_names_its_sources_and_is_counted(tmp_path: Path) -> None:
 
 def test_a_short_reply_continues_a_web_answer(tmp_path: Path) -> None:
     jarvis = _Jarvis(tmp_path)
-    jarvis.say("What's the weather?")
+    jarvis.say("What's the weather in Pune?")
     jarvis.say("Mumbai")
     jarvis.say("and what about tomorrow?")
     assert [_used_web(request) for request in jarvis.requests] == [True, True, True]
     jarvis.say("What's the capital of France?")
     jarvis.say("and Spain?")  # No longer about the web answer
     assert not _used_web(jarvis.requests[-1])
+
+
+def test_jarvis_asks_for_a_place_instead_of_letting_the_search_guess(tmp_path: Path) -> None:
+    jarvis = _Jarvis(tmp_path)
+    assert jarvis.say("Hey Jarvis, what is the weather?").startswith("Which place, sir?")
+    assert jarvis.requests == []
+    jarvis.say("Hyderabad, India.")
+    assert _used_web(jarvis.requests[0])
+    assert "what is the weather" in str(jarvis.requests[0]["contents"])
+
+
+def test_a_saved_location_is_used_only_when_no_place_is_named(tmp_path: Path) -> None:
+    jarvis = _Jarvis(tmp_path)
+    assert "Hyderabad, India" in jarvis.say("Hey Jarvis, update my location to Hyderabad, India.")
+    for spoken, sent in [
+        ("What's the weather?", True),
+        ("Will it rain tomorrow?", True),
+        ("Petrol price near me", True),
+        ("What's the weather in Mumbai?", False),
+        ("What's the latest news?", False),
+    ]:
+        jarvis.brain.memory.clear()
+        jarvis.say(spoken)
+        assert _used_web(jarvis.requests[-1])
+        assert ("Hyderabad" in str(jarvis.requests[-1]["contents"])) is sent, spoken
+    assert jarvis.say("What's my location?") == "Your saved location is Hyderabad, India, sir."
+    jarvis.say("Forget my location")
+    assert jarvis.say("What's the weather?").startswith("Which place, sir?")
+
+
+@pytest.mark.parametrize(
+    "spoken", ["My location is wrong", "My location is off", "Is my location private?"]
+)
+def test_remarks_about_a_location_do_not_replace_it(spoken: str) -> None:
+    assert parse_location_command(spoken) is None
 
 
 def test_page_titles_are_not_read_out_and_the_note_is_not_remembered(tmp_path: Path) -> None:
@@ -163,7 +201,7 @@ def test_page_titles_are_not_read_out_and_the_note_is_not_remembered(tmp_path: P
 def test_a_question_back_needs_no_source(tmp_path: Path) -> None:
     jarvis = _Jarvis(tmp_path)
     jarvis.sources, jarvis.answer = (), "Which place, sir?"
-    assert jarvis.say("What's the weather?") == "Which place, sir?"
+    assert jarvis.say("What is the current petrol price?") == "Which place, sir?"
 
 
 def test_an_answer_the_model_did_not_look_up_is_not_spoken(tmp_path: Path) -> None:
@@ -171,7 +209,8 @@ def test_an_answer_the_model_did_not_look_up_is_not_spoken(tmp_path: Path) -> No
     jarvis.sources = ()
     assert jarvis.say("What's the latest news?") == NO_WEB_SOURCE
     assert "raining" not in str(jarvis.brain.memory.get_turns())
-    assert jarvis.repo.count_web_requests_today() == 1  # Still counts towards the daily limit
+    assert len(jarvis.requests) == 2  # Asked once more, counted as one question
+    assert jarvis.repo.count_web_requests_today() == 1
     assert jarvis.repo.count_web_searches_this_month() == 0
 
 

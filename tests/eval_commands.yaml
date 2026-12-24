@@ -39,6 +39,7 @@ cases:
     - {say: "Pause the video", tool: media_focus, action: pause}
     - {say: "Play the media.", tool: media_focus, action: play}
     - {say: "Resume the music", tool: media_focus, action: play}
+    - {say: "Hey Jarvis, play media.", tool: media_focus, action: play}
     - {say: "Stop the music", tool: media_focus, action: stop_media}
     - {say: "Next song", tool: media_focus, action: next_track}
     - {say: "Go back.", tool: media_focus, action: prev_track}
@@ -47,6 +48,7 @@ cases:
   apps:
     - {say: "Open Chrome", tool: apps, action: open, args: {app: chrome}}
     - {say: "Launch the calculator.", tool: apps, action: open, args: {app: calculator}}
+    - {say: "Open settings.", tool: apps, action: open, args: {app: settings}}
     - {say: "Close VS Code", tool: apps, action: close, args: {app: vs code}}
     - {say: "Close Chrome.", tool: apps, action: close, args: {app: chrome}, asks: true}
     - {say: "Quit the terminal", tool: apps, action: close, args: {app: terminal}, asks: true}
@@ -146,6 +148,7 @@ cases:
   model:
     - {say: "What's the capital of France?", route: model}
     - {say: "Open Spotify", route: model}
+    - {say: "My location is wrong", route: model}
     - {say: "Set volume to 30 and open Chrome", route: model}
     - {say: "Pause the timer discussion for a moment", route: model}
     - {say: "Good work on the report, what is next?", route: model}
