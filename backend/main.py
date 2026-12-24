@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +25,7 @@ from backend.audio.stt import SpeechToText, build_vocabulary_hint  # noqa: E402
 from backend.audio.tts import ChirpTTS  # noqa: E402
 from backend.audio.wake_word import WakeWordSession, play_timer_chime  # noqa: E402
 from backend.brain.circuit_breaker import DailyCapExceededError, DailyCircuitBreaker  # noqa: E402
+from backend.brain.streaming import StreamedReply  # noqa: E402
 from backend.brain.tool_registry import ToolExecutor  # noqa: E402
 from backend.brain.vertex_client import VertexBrainClient, local_salutation  # noqa: E402
 from backend.config import Settings, load_settings  # noqa: E402
@@ -108,7 +109,7 @@ def _is_timeout_error(exc: Exception) -> bool:
 
 def _speak_with_hud(
     tts: ChirpTTS,
-    text: str,
+    text: str | Iterable[str],
     *,
     interaction_id: int | None,
     mic_stream: SingleAudioStream | None,
@@ -299,12 +300,40 @@ def process_transcript(
     try:
         _emit_state(hud, "thinking", transcript)
         notes_text = fast_path.notes_to_summarize(transcript) if fast_path is not None else None
-        brain_resp = brain.generate_reply(
-            transcript,
-            interaction_id=interaction_id,
-            include_salutation=include_salutation,
-            **({"private_context": notes_text} if notes_text else {}),
-        )
+        reply_options: dict[str, Any] = {
+            "interaction_id": interaction_id,
+            "include_salutation": include_salutation,
+        }
+        streamed: StreamedReply | None = None
+        asked_at = time.perf_counter()
+        if notes_text:  # No tools are involved, so it can be spoken while it is being written
+            reply_options["private_context"] = notes_text
+            streamed = StreamedReply(
+                lambda on_sentence: brain.generate_reply(
+                    transcript, on_sentence=on_sentence, **reply_options
+                ),
+                timeout_s=brain.timeout_s + 5.0,
+            )
+        if streamed is not None and streamed.wait_for_first():
+            reply_wait_ms = (time.perf_counter() - asked_at) * 1000.0
+            _emit_state(hud, "speaking")
+            tts_res = _speak_with_hud(
+                tts,
+                streamed.sentences(),
+                interaction_id=interaction_id,
+                mic_stream=mic_stream,
+                hud=hud,
+                barge_in_factory=barge_in_factory,
+            )
+            brain_resp = streamed.result()
+        else:
+            brain_resp = (
+                streamed.result()
+                if streamed is not None
+                else brain.generate_reply(transcript, **reply_options)
+            )
+            reply_wait_ms = brain_resp.latency_ms
+            tts_res = None
         spoken_text = brain_resp.text
         final_status = brain_resp.final_status
         new_pending = (
@@ -316,21 +345,22 @@ def process_transcript(
             if hasattr(brain, "replace_last_assistant"):
                 brain.replace_last_assistant(spoken_text)
 
-        _emit_state(
-            hud,
-            "error" if final_status in ("error", "unsupported") else "speaking",
-            spoken_text,
-        )
-        tts_res = _speak_with_hud(
-            tts,
-            spoken_text,
-            interaction_id=interaction_id,
-            mic_stream=mic_stream,
-            hud=hud,
-            barge_in_factory=barge_in_factory,
-        )
+        if tts_res is None:
+            _emit_state(
+                hud,
+                "error" if final_status in ("error", "unsupported") else "speaking",
+                spoken_text,
+            )
+            tts_res = _speak_with_hud(
+                tts,
+                spoken_text,
+                interaction_id=interaction_id,
+                mic_stream=mic_stream,
+                hud=hud,
+                barge_in_factory=barge_in_factory,
+            )
         was_interrupted = bool(getattr(tts_res, "interrupted", False))
-        response_latency_ms = stt_ms + brain_resp.latency_ms + tts_res.first_audio_ms
+        response_latency_ms = stt_ms + reply_wait_ms + tts_res.first_audio_ms
         total_cost_inr = brain_resp.cost_inr + tts_res.cost_inr
         tools_label = ",".join(brain_resp.tool_names) if brain_resp.tool_names else None
 
@@ -362,7 +392,7 @@ def process_transcript(
             f"[ROUTE: {route_tag}] -> "
             f"[RESPONSE: {spoken_text!r}]{interrupt_tag} -> "
             f"[LATENCY {response_latency_ms:.0f} ms "
-            f"(stt={stt_ms:.0f}ms, brain={brain_resp.latency_ms:.0f}ms, "
+            f"(stt={stt_ms:.0f}ms, brain={reply_wait_ms:.0f}ms, "
             f"tts_first_audio={tts_res.first_audio_ms:.0f}ms)] -> "
             f"[COST ₹{total_cost_inr:.4f}]"
         )
@@ -1005,6 +1035,8 @@ def run_voice_loop(
     )
     stt.warmup()
     tts.warmup()
+    connect_early = getattr(brain, "connect_early", lambda: None)
+    connect_early()
 
     turns = 0
     cooldown = GreetingCooldown(cooldown_seconds=settings.greeting_cooldown_s)
@@ -1118,6 +1150,8 @@ def run_voice_loop(
                     break
                 if media_hush is not None:  # Until standby, including replies and follow-ups
                     media_hush.hush()
+                if not timer_alert:
+                    connect_early()
 
                 mic_level_cb = (
                     (lambda lvl: hud.emit_audio_level(lvl, source="mic")) if hud is not None else None
