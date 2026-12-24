@@ -30,7 +30,7 @@ export function timerText(timer: TimerItem, now: number): string {
   return `${hours > 0 ? `${hours}:${pad(minutes)}` : minutes}:${pad(left % 60)}`;
 }
 
-/** Countdown under the sphere: a finished timer first, otherwise the next one due. */
+/** Countdown under the core: a finished timer first, otherwise the next one due. */
 export function TimerPill({
   pillRef,
   timers,

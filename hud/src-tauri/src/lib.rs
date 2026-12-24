@@ -12,14 +12,13 @@ const MAX_HUD_SCALE: f64 = 1.80;
 // Derived from HUD layout (App.tsx + styles.css):
 // - .ultron-hud has right padding 14px, justify-content: flex-end
 // - .holo-right has width BASE_SPHERE_SIZE * scale
-// - .sphere-meta-bar overhangs below .sphere-zone by ~(24px - 8px) = 16px, shifting sphere center up by 8px
+// - the core is centered vertically; everything below it is positioned absolutely
 const BASE_SPHERE_SIZE: f64 = 240.0;
 const HUD_RIGHT_PADDING: f64 = 14.0;
-const META_BAR_CENTER_OFFSET_Y: f64 = 8.0;
 
 fn sphere_center_offset(outer_w: f64, outer_h: f64, scale: f64, dpi_scale: f64) -> (f64, f64) {
     let cx = outer_w - (HUD_RIGHT_PADDING + BASE_SPHERE_SIZE * 0.5 * scale) * dpi_scale;
-    let cy = outer_h * 0.5 - META_BAR_CENTER_OFFSET_Y * dpi_scale;
+    let cy = outer_h * 0.5;
     (cx, cy)
 }
 
@@ -193,6 +192,12 @@ fn set_hud_scale(
     }
 
     clamped
+}
+
+/// Closes the HUD only; the Jarvis daemon keeps running.
+#[tauri::command]
+fn close_hud(app: tauri::AppHandle) {
+    app.exit(0);
 }
 
 #[tauri::command]
@@ -500,6 +505,7 @@ pub fn run() {
             set_hud_regions,
             start_hud_drag,
             reset_hud_position,
+            close_hud,
             get_hud_scale,
             set_hud_scale
         ])

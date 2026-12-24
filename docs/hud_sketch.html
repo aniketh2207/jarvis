@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jarvis HUD sketch</title>
+<style>
+:root{--bg-accent:#cfeefa;--text-accent:#0c447c;--font-mono:Consolas,monospace}
+body{font-family:"Segoe UI",sans-serif;max-width:760px;margin:24px auto;padding:0 16px;color:#1c1c1c;background:#fff}
+button{font:inherit;font-size:14px;padding:6px 12px;border:1px solid #bbb;border-radius:8px;background:#fff;cursor:pointer}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+</style></head><body>
+<h2 class="sr-only">Two linked sketches: a small floating cyan and orange Jarvis HUD, and a full-screen command centre with system, timers, notes, activity and usage panels around the same core.</h2>
+<style>
+.mb{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}
+.mb button[aria-pressed=true]{background:var(--bg-accent);color:var(--text-accent)}
+.ml{font-size:14px;font-weight:500;margin:16px 0 8px}
+.md{background:#26333f;border-radius:12px;padding:14px;display:flex;justify-content:flex-end;align-items:center;gap:0;flex-wrap:wrap}
+.md canvas{width:270px;height:270px}
+.mf{background:#05080c;border-radius:12px;padding:12px;color:#dcecf2;font-size:12px;line-height:1.5}
+.mt{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #17303c;padding-bottom:8px;margin-bottom:12px}
+.mg{display:grid;grid-template-columns:172px minmax(0,1fr) 180px;gap:12px}
+.mg>div{display:flex;flex-direction:column;gap:10px;min-width:0}
+.pn{background:#1f5262;padding:1px;clip-path:polygon(0 0,calc(100% - 10px) 0,100% 10px,100% 100%,10px 100%,0 calc(100% - 10px))}
+.pi{background:#091118;padding:8px 11px 10px;clip-path:polygon(0 0,calc(100% - 10px) 0,100% 10px,100% 100%,10px 100%,0 calc(100% - 10px))}
+.ph{color:#54dcf5;font-size:12px;font-weight:500;border-bottom:1px solid #17303c;padding-bottom:4px;margin-bottom:6px}
+.rw{display:flex;gap:8px}.rw>span:first-child{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dm{color:#8aa3ae;font-size:11px}.og{color:#ffab52}.br{height:3px;background:#15262f;margin:2px 0 5px}.br i{display:block;height:3px;background:#3fd3ee}
+@media(max-width:600px){.mg{grid-template-columns:minmax(0,1fr)}}
+</style>
+<div class="mb" id="mb" role="group" aria-label="Jarvis state">
+<button aria-pressed="true" data-s="idle">Standby</button><button aria-pressed="false" data-s="listening">Listening</button><button aria-pressed="false" data-s="thinking">Thinking</button><button aria-pressed="false" data-s="speaking">Speaking</button><button aria-pressed="false" data-s="error">Error</button>
+</div>
+<p class="ml" style="margin-top:0">HUD mode: floats over your desktop</p>
+<div class="md">
+<div class="pn" style="width:230px"><div class="pi"><div class="ph">Reply</div><div style="color:#dcecf2;font-size:13px;line-height:1.5">Timer set for ten minutes, sir.</div><div class="dm">Local, 412 ms</div></div></div>
+<div style="width:18px;height:1px;background:#3fa9bd" aria-hidden="true"></div>
+<canvas id="m1" width="540" height="540" role="img" aria-label="Small Jarvis core, cyan on the left and orange on the right, with glowing gauge points"></canvas>
+</div>
+<p class="ml">Full-screen mode: command centre</p>
+<div class="mf">
+<div class="mt"><span style="font-size:14px;font-weight:500;color:#54dcf5">Jarvis</span><span class="dm">Online</span><span style="font-family:var(--font-mono)">15:12</span></div>
+<div class="mg">
+<div>
+<div class="pn"><div class="pi"><div class="ph">System</div>
+<div class="rw"><span>CPU</span><span>34%</span></div><div class="br"><i style="width:34%"></i></div>
+<div class="rw"><span>RAM</span><span>61%</span></div><div class="br"><i style="width:61%"></i></div>
+<div class="rw"><span>VRAM</span><span>22%</span></div><div class="br"><i style="width:22%"></i></div>
+<div class="rw"><span>Disk free</span><span>182 GB</span></div><div class="rw"><span>Battery</span><span>88%</span></div></div></div>
+<div class="pn"><div class="pi"><div class="ph">Timers</div><div class="rw"><span>Tea</span><span class="og">06:24</span></div><div class="rw"><span>Drink water</span><span class="og">28:10</span></div></div></div>
+<div class="pn"><div class="pi"><div class="ph">Notes</div><div>Buy a new keyboard</div><div>Call the bank</div></div></div>
+</div>
+<div style="justify-content:center;align-items:center">
+<canvas id="m2" width="600" height="600" style="width:100%;max-width:300px;aspect-ratio:1" role="img" aria-label="Large Jarvis core with the same rings and gauges"></canvas>
+<div style="text-align:center"><div id="mn" style="font-size:16px;font-weight:500" aria-live="polite" aria-atomic="true">Standing by, sir</div><div class="dm">Set a timer for ten minutes</div></div>
+<div class="pn" style="width:100%;background:#8a5a22"><div class="pi"><div class="rw" style="align-items:center"><span>Close Chrome?</span><span class="og">Say yes or no</span></div></div></div>
+</div>
+<div>
+<div class="pn"><div class="pi"><div class="ph">Activity</div>
+<div class="rw"><span>Set a timer</span><span class="dm">local</span></div><div class="rw"><span>Volume down</span><span class="dm">local</span></div><div class="rw"><span>Clipboard summary</span><span class="dm">cloud</span></div><div class="rw"><span>Open my project</span><span class="dm">local</span></div></div></div>
+<div class="pn"><div class="pi"><div class="ph">AI usage</div><div class="rw"><span>Calls today</span><span>14/100</span></div><div class="br"><i style="width:14%"></i></div><div class="rw"><span>Web today</span><span>3/20</span></div><div class="br"><i style="width:15%"></i></div><div class="rw"><span>This month</span><span>₹4.18</span></div></div></div>
+<div class="pn"><div class="pi"><div class="ph">Reply speed</div><div class="rw"><span>Local</span><span>1.3 s</span></div><div class="rw"><span>AI</span><span>3.3 s</span></div></div></div>
+</div>
+</div>
+</div>
+<script>
+(function(){
+var T=Math.PI*2,st='idle',t=1.3,ph=1,last=0,lv=.04,sp=.35,L=0,E=0,H=0;
+var still=document.documentElement.hasAttribute('data-reduce-motion')||matchMedia('(prefers-reduced-motion: reduce)').matches;
+var cs=[m1.getContext('2d'),m2.getContext('2d')],c;
+function mix(a,b,k){return a.map(function(x,i){return Math.round(x+(b[i]-x)*k)})}
+function A(v,a){return 'rgba('+v.join(',')+','+a+')'}
+function glow(x,y,r,v,a){var g=c.createRadialGradient(x,y,0,x,y,r);g.addColorStop(0,A(v,a));g.addColorStop(.35,A(v,a*.35));g.addColorStop(1,A(v,0));c.fillStyle=g;c.beginPath();c.arc(x,y,r,0,T);c.fill()}
+function draw(k,full){
+c=cs[k];var W=c.canvas.width,S=W/460;
+var cy=mix(mix([58,208,240],[120,240,255],L),[255,70,86],E),og=mix(mix(mix([255,136,42],[90,225,255],L),[255,176,60],H),[255,40,60],E),wh=[235,250,255];
+function duo(a){var g=c.createConicGradient(.1,0,0);[[0,og],[.16,og],[.34,cy],[.72,cy],[.88,og],[1,og]].forEach(function(s){g.addColorStop(s[0],A(s[1],a))});return g}
+function arc(r,a,b,w,al,col){c.strokeStyle=col?A(col,al):duo(al);c.lineWidth=w;c.beginPath();c.arc(0,0,r,a,b);c.stroke()}
+function ticks(r,n,len,al,every){c.strokeStyle=duo(al);c.lineWidth=1.3;c.beginPath();for(var i=0;i<n;i++){var a=i/n*T,l=every&&i%every===0?len*2:len;c.moveTo(Math.cos(a)*r,Math.sin(a)*r);c.lineTo(Math.cos(a)*(r+l),Math.sin(a)*(r+l))}c.stroke()}
+c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,W,W);c.setTransform(S,0,0,S,W/2,W/2);c.lineCap='butt';c.globalCompositeOperation='source-over';
+if(!full){var b=c.createRadialGradient(0,0,60,0,0,228);b.addColorStop(0,'rgba(5,8,13,.95)');b.addColorStop(.85,'rgba(5,8,13,.88)');b.addColorStop(1,'rgba(5,8,13,0)');c.fillStyle=b;c.beginPath();c.arc(0,0,228,0,T);c.fill()}
+c.globalCompositeOperation='lighter';
+glow(-60,0,170,cy,.16+lv*.2);glow(70,-20,170,og,.14+lv*.2);
+arc(150,0,T,14,.1);arc(150,0,T,1.2,.5);
+[.34,.61,.22].forEach(function(v,i){var s=-T/4+i*T/3+.1,l=T/3-.2,e=s+l*v;arc(150,s,s+l,4,.16);arc(150,s,e,10,.22);arc(150,s,e,4,1);var x=Math.cos(e)*150,y=Math.sin(e)*150,f=Math.cos(e)>0?og:cy;glow(x,y,34+lv*20,f,.9);glow(x,y,11,wh,1)});
+c.save();c.rotate(t*.15);c.setLineDash([13,7]);arc(136,0,T,2.6,.75,mix(wh,cy,.35));c.setLineDash([]);c.restore();
+ticks(122,120,4,.6,10);
+c.save();c.rotate(-t*.25);for(var i=0;i<4;i++){arc(112,i*T/4,i*T/4+1.05,1.6,.9);arc(107,i*T/4+.3,i*T/4+.8,3.5,.4)}c.restore();
+for(var j=0;j<3;j++){c.beginPath();for(i=0;i<=120;i++){var a=i/120*T,r=84-j*5+lv*15*(Math.sin(a*5+ph*3+j*.5)*.6+Math.sin(a*9-ph*4+j)*.4);i?c.lineTo(Math.cos(a)*r,Math.sin(a)*r):c.moveTo(Math.cos(a)*r,Math.sin(a)*r)}c.closePath();if(j===0){c.strokeStyle=A(cy,.2+lv*.25);c.lineWidth=13;c.stroke()}c.strokeStyle=A(j?cy:mix(cy,wh,.4),[.95,.5,.28][j]);c.lineWidth=[2.6,1.4,1][j];c.stroke()}
+ticks(56,72,4,.5,6);arc(46,t,t+T*.62,1.6,.8);arc(38,-t*1.3,-t*1.3+T*.4,2.4,.7);
+glow(0,0,38+lv*42,cy,.8);glow(0,0,13+lv*16,wh,1);
+arc(172,t*.1,t*.1+T*.42,1.3,.7);arc(172,t*.1+T*.55,t*.1+T*.85,1.3,.5);arc(188,-t*.07+.4,-t*.07+T*.36,1.1,.6,og);arc(188,-t*.07+T*.5,-t*.07+T*.8,1.1,.45);
+[[.35,.75],[2.5,2.8],[3.35,3.75],[5.0,5.4]].forEach(function(q){for(var a=q[0];a<q[1];a+=.045)arc(198,a,a+.022,9,.75,og)});
+[-.95,-.3,.12,.95,1.75,2.3,3.05,4.1].forEach(function(a,i){var r0=160,r1=[214,220,210,218,208,216,214,212][i],x=Math.cos(a),y=Math.sin(a),v=x>0?og:cy;c.strokeStyle=A(v,.55);c.lineWidth=1.1;c.beginPath();c.moveTo(x*r0,y*r0);c.lineTo(x*r1,y*r1);c.stroke();glow(x*r1,y*r1,8,v,.9);var p=(t*.4+i*.37)%1;glow(x*(r0+(r1-r0)*p),y*(r0+(r1-r0)*p),4,wh,.8)});
+}
+function both(){draw(0,false);draw(1,true)}
+function step(k){var g=st==='speaking'?.3+.45*Math.abs(Math.sin(last/260)*Math.sin(last/610)):st==='listening'?.16+.2*Math.abs(Math.sin(last/420)):st==='thinking'?.1:.03;lv+=(g-lv)*k;sp+=({idle:.35,listening:.9,thinking:2.6,speaking:1.1,error:.4}[st]-sp)*k*.5;L+=((st==='listening'?1:0)-L)*k;E+=((st==='error'?1:0)-E)*k;H+=((st==='speaking'?1:0)-H)*k}
+function loop(n){if(n-last>32){var d=Math.min(.1,(n-last)/1000);last=n;step(.14);t+=d*sp;ph+=d;both()}requestAnimationFrame(loop)}
+mb.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;st=b.dataset.s;mb.querySelectorAll('button').forEach(function(x){x.setAttribute('aria-pressed',String(x===b))});mn.textContent={idle:'Standing by, sir',listening:'Listening',thinking:'Working on it',speaking:'Timer set, sir',error:'Something went wrong'}[st];if(still){last=900;for(var i=0;i<60;i++)step(.2);both()}});
+both();if(!still)requestAnimationFrame(loop);
+})();
+</script>
+</body></html>
