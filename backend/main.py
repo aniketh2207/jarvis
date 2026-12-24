@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Literal
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +36,7 @@ from backend.router.fast_path import (  # noqa: E402
     FastPathRouter,
     format_confirmation_question,
 )
+from backend.system_tools.alerts import AlertMonitor  # noqa: E402
 from backend.system_tools.contracts import ConfirmationGate, make_result  # noqa: E402
 from backend.system_tools.media_focus import set_media_hush  # noqa: E402
 from backend.system_tools.media_hush import MediaHush  # noqa: E402
@@ -914,18 +915,42 @@ def announce_due_timers(
     text = take_due_announcement(repo)
     if text is None:
         return None
+    return announce(
+        text,
+        kind="timer",
+        repo=repo,
+        tts=tts,
+        mic_stream=mic_stream,
+        hud=hud,
+        barge_in_factory=barge_in_factory,
+    )
+
+
+def announce(
+    text: str,
+    *,
+    kind: Literal["timer", "alert"],
+    repo: JarvisRepository,
+    tts: ChirpTTS,
+    mic_stream: SingleAudioStream,
+    hud: HudEventBroadcaster | None = None,
+    barge_in_factory: Any = None,
+) -> bool:
+    """Chime and say something the user did not just ask for. Returns True if interrupted."""
+    tool_name = f"{kind}s"
+    title = kind.capitalize()
     _emit_state(hud, "speaking", text)
     mic_stream.mute_input()
     try:
         play_timer_chime()
     except Exception as exc:
-        logger.warning("Timer chime failed: %s", exc)
+        logger.warning("Chime failed: %s", exc)
     finally:
         mic_stream.unmute_input()
 
     # The reminder's words are kept out of the interaction history.
     interaction_id = repo.log_interaction(
-        raw_transcript="[timer]", route="local_fast_path", tool_name="timers", status="ok"
+        raw_transcript=f"[{kind}]", route="local_fast_path", tool_name=tool_name, status="ok"
     )
     try:
         tts_res = _speak_with_hud(
@@ -937,20 +962,20 @@ def announce_due_timers(
             barge_in_factory=barge_in_factory,
         )
     except Exception as exc:
-        logger.exception("Could not speak a finished timer")
+        logger.exception("Could not speak the %s", kind)
         mic_stream.unmute_input()
         repo.update_interaction(
             interaction_id,
             status="error",
-            tool_name="timers",
+            tool_name=tool_name,
             error_message=f"{type(exc).__name__}: {exc}",
         )
-        _emit_toast(hud, status="error", title="Timer", message=text, route="local_fast_path")
+        _emit_toast(hud, status="error", title=title, message=text, route="local_fast_path")
         return False
     _emit_toast(
         hud,
         status="ok",
-        title="Timer",
+        title=title,
         message=text,
         route="local_fast_path",
         cost_inr=tts_res.cost_inr,
@@ -1068,9 +1093,14 @@ def run_voice_loop(
     stop_fn = (lambda: hud.stop_event.is_set()) if hud is not None else None
     manual_trigger = hud.manual_trigger_event if hud is not None else None
     due_timers = DueTimerPoller(repo)
+    alerts = AlertMonitor(settings.quiet_hours) if settings.spoken_alerts else None
 
     def _stop_waiting() -> bool:
-        return (stop_fn is not None and stop_fn()) or due_timers.poll()
+        return (
+            (stop_fn is not None and stop_fn())
+            or due_timers.poll()
+            or (alerts is not None and alerts.poll())
+        )
 
     def _answer_timers() -> None:
         """The user acknowledged the timers that rang, so they are finished."""
@@ -1156,6 +1186,8 @@ def run_voice_loop(
                 if media_hush is not None:
                     media_hush.release()
                 due_timers.reset()
+                if alerts is not None:
+                    alerts.discard()
                 try:
                     detected = wake_session.wait_for_wake_word(
                         stop_check=_stop_waiting,
@@ -1171,11 +1203,16 @@ def run_voice_loop(
                     _handle_turn_error(exc, label="wake-wait")
                     continue
                 timer_alert = not detected and due_timers.triggered
-                if not detected and (not timer_alert or (stop_fn is not None and stop_fn())):
+                pc_alert = (
+                    alerts is not None and not detected and not timer_alert and alerts.poll()
+                )
+                if not detected and (
+                    not (timer_alert or pc_alert) or (stop_fn is not None and stop_fn())
+                ):
                     break
                 if media_hush is not None:  # Until standby, including replies and follow-ups
                     media_hush.hush()
-                if not timer_alert:
+                if detected:
                     connect_early()
 
                 mic_level_cb = (
@@ -1194,6 +1231,18 @@ def run_voice_loop(
                         if interrupted is None:
                             continue
                         was_interrupted = interrupted
+                    elif pc_alert and alerts is not None:
+                        was_interrupted = announce(
+                            alerts.take(),
+                            kind="alert",
+                            repo=repo,
+                            tts=tts,
+                            mic_stream=mic_stream,
+                            hud=hud,
+                            barge_in_factory=barge_in_factory,
+                        )
+                        if not was_interrupted:  # Nothing was asked, so do not listen for a reply
+                            continue
                     else:
                         _emit_state(hud, "listening", "Listening...")
                         audio_f32 = wake_session.capture_utterance(
@@ -1261,7 +1310,7 @@ def run_voice_loop(
                     _handle_turn_error(exc, label="wake-turn")
                     continue
                 finally:
-                    if not timer_alert:
+                    if detected:
                         _silence_timers()
 
                 # Multi-turn follow-up window (up to 8s for pending confirmation; immediate on barge-in)

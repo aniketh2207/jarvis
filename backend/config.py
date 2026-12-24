@@ -5,6 +5,8 @@ from __future__ import annotations
 import ipaddress
 import os
 from dataclasses import dataclass
+from datetime import datetime
+from datetime import time as clock_time
 from pathlib import Path
 from typing import Literal
 
@@ -45,6 +47,7 @@ def resolve_model_rates(model_name: str) -> tuple[float, float, float]:
     return MODEL_RATE_CARD_USD_PER_1M[DEFAULT_VERTEX_MODEL]
 
 STTDevice = Literal["cuda", "cpu"]
+QuietHours = tuple[clock_time, clock_time]
 
 
 def _parse_stt_device(raw: str) -> STTDevice:
@@ -61,6 +64,17 @@ def _parse_bool(name: str, default: str) -> bool:
     if value in ("0", "false", "no", "off"):
         return False
     raise ValueError(f"{name} must be a boolean, got {value!r}")
+
+
+def parse_quiet_hours(raw: str) -> QuietHours | None:
+    """Read "22:00-07:00"; an empty value means there are no quiet hours."""
+    if not raw.strip():
+        return None
+    try:
+        start, end = (datetime.strptime(part.strip(), "%H:%M").time() for part in raw.split("-"))
+    except ValueError:
+        raise ValueError(f"QUIET_HOURS must look like 22:00-07:00, got {raw!r}") from None
+    return start, end
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -121,6 +135,8 @@ class Settings:
     web_answers: bool = False
     web_daily_cap: int = 20
     screen_questions: bool = True
+    spoken_alerts: bool = False
+    quiet_hours: QuietHours | None = None
 
 
 def load_settings(env_path: Path | None = None) -> Settings:
@@ -254,4 +270,6 @@ def load_settings(env_path: Path | None = None) -> Settings:
         web_answers=_parse_bool("WEB_ANSWERS", default="false"),
         web_daily_cap=web_daily_cap,
         screen_questions=_parse_bool("SCREEN_QUESTIONS", default="true"),
+        spoken_alerts=_parse_bool("SPOKEN_ALERTS", default="false"),
+        quiet_hours=parse_quiet_hours(os.getenv("QUIET_HOURS", "22:00-07:00")),
     )
