@@ -14,6 +14,7 @@ from backend.router.corrections import closest, correct_misheard
 from backend.router.note_commands import parse_note_command
 from backend.router.normalizer import is_compound_command, normalize_transcript
 from backend.router.timer_commands import parse_several_timers, parse_timer_command
+from backend.router.web_questions import needs_web
 from backend.system_tools.apps import manage_app, resolve_app_spec
 from backend.system_tools.brightness import control_brightness
 from backend.system_tools.contracts import ConfirmationGate, PendingConfirmation, make_result
@@ -35,6 +36,7 @@ from backend.system_tools.workspace import open_workspace
 
 CONFIRMATION_TIMEOUT_S = 8.0
 QUESTION_TTL_S = 30.0
+WEB_FOLLOW_UP_S = 45.0
 ROUTINE_MATCH = 0.7
 BARE_ROUTINE_MATCH = 0.85
 _STOP_ROUTINE = re.compile(
@@ -147,12 +149,16 @@ class FastPathRouter:
         confirmation_gate: ConfirmationGate,
         notes_export_dir: Path | None = None,
         routines: RoutineBook | None = None,
+        web_daily_cap: int | None = None,
     ) -> None:
+        """`web_daily_cap` is None when answers from the web are switched off."""
         self.repository = repository
         self.confirmation_gate = confirmation_gate
         self.runner = ToolRunner(repository=repository, confirmation_gate=confirmation_gate)
         self.notes_export_dir = notes_export_dir
         self.routines = routines or RoutineBook()
+        self.web_daily_cap = web_daily_cap
+        self._last_web_question: float | None = None
         self._paused_routine: _PausedRoutine | None = None
         self._before_routine: dict[str, dict[str, dict[str, Any]]] = {}
         self._open_question: _OpenQuestion | None = None
@@ -467,6 +473,31 @@ class FastPathRouter:
         )
         return text or None
 
+    def _needs_web(self, normalized: str) -> bool:
+        if self.web_daily_cap is None:
+            return False
+        last = self._last_web_question
+        just_answered = last is not None and time.monotonic() - last < WEB_FOLLOW_UP_S
+        return needs_web(normalized, just_answered=just_answered)
+
+    def _web_limit_reached(self, normalized: str) -> tuple[str, dict[str, Any]] | None:
+        """Say so when today's web questions are used up, rather than answer from memory."""
+        if not self._needs_web(normalized):
+            return None
+        if self.repository.count_web_requests_today() < (self.web_daily_cap or 0):
+            return None
+        message = f"That needs the web, sir, and today's limit of {self.web_daily_cap} is used up."
+        return ("web_search", make_result("unsupported", "web_search", message))
+
+    def take_web_question(self, raw_transcript: str) -> bool:
+        """Return True, and log it, when the model should answer this from the web."""
+        if not self._needs_web(normalize_transcript(raw_transcript)):
+            self._last_web_question = None
+            return False
+        self._last_web_question = time.monotonic()
+        self.runner.run("web", "search", lambda: make_result("ok", "web_search", "Searching."))
+        return True
+
     def route(self, raw_transcript: str) -> FastPathMatch | None:
         """Attempt deterministic local routing; return None to fall through to Vertex AI."""
         normalized = normalize_transcript(raw_transcript)
@@ -531,6 +562,8 @@ class FastPathRouter:
             and (routine_result := self._match_misheard_routine(normalized))
         ):
             match_result = ("routine", routine_result)
+        if match_result is None and not exact:
+            match_result = self._web_limit_reached(normalized)
         if match_result is None:
             return None
 

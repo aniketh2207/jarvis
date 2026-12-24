@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS cost_ledger (
     thought_tokens INTEGER NOT NULL DEFAULT 0,
     cached_tokens INTEGER NOT NULL DEFAULT 0,
     tts_chars INTEGER NOT NULL DEFAULT 0,
+    web_request INTEGER NOT NULL DEFAULT 0,  -- 1 when the model could search the web
+    web_searches INTEGER NOT NULL DEFAULT 0,
     cost_usd REAL NOT NULL DEFAULT 0.0,
     cost_inr REAL NOT NULL DEFAULT 0.0,
     fx_rate_inr REAL NOT NULL DEFAULT 92.39
@@ -93,11 +95,20 @@ def get_connection(db_path: Path | str) -> sqlite3.Connection:
     return conn
 
 
+def _add_missing_columns(conn: sqlite3.Connection) -> None:
+    """Bring a database made by an older version up to date without touching its rows."""
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(cost_ledger)")}
+    for column in ("web_request", "web_searches"):
+        if column not in existing:
+            conn.execute(f"ALTER TABLE cost_ledger ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+
+
 def init_db(db_path: Path | str) -> Path:
     """Initialize all SQLite tables and indexes; returns the resolved database path."""
     conn = get_connection(db_path)
     try:
         conn.executescript(SCHEMA_SQL)
+        _add_missing_columns(conn)
         conn.commit()
     finally:
         conn.close()

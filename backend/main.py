@@ -306,8 +306,12 @@ def process_transcript(
         }
         streamed: StreamedReply | None = None
         asked_at = time.perf_counter()
-        if notes_text:  # No tools are involved, so it can be spoken while it is being written
+        if notes_text:
             reply_options["private_context"] = notes_text
+        elif fast_path is not None and fast_path.take_web_question(transcript):
+            reply_options["use_web"] = True
+        # Without tools it cannot act on the PC, so it can be spoken while it is being written
+        if "private_context" in reply_options:
             streamed = StreamedReply(
                 lambda on_sentence: brain.generate_reply(
                     transcript, on_sentence=on_sentence, **reply_options
@@ -1604,6 +1608,7 @@ def main(argv: list[str] | None = None) -> int:
         confirmation_gate=confirmation_gate,
         notes_export_dir=settings.notes_export_dir,
         routines=routines,
+        web_daily_cap=settings.web_daily_cap if settings.web_answers else None,
     )
     tool_executor = ToolExecutor(
         repository=repo,

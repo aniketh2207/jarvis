@@ -13,6 +13,10 @@ from dotenv import load_dotenv
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CHIRP_FREE_TIER_CHARS_PER_MONTH = 1_000_000
 DEFAULT_USD_TO_INR = 92.39
+# Google Search grounding for Gemini 3 and newer (checked 2026-12-24): billed per search, not per
+# question, and free up to a monthly number of searches.
+WEB_SEARCH_USD_EACH = 14.0 / 1000
+WEB_SEARCHES_FREE_PER_MONTH = 5000
 DEFAULT_VERTEX_MODEL = "gemini-3.5-flash-lite"
 
 # Vertex AI global-endpoint token rates: (input_usd_per_1m, output_usd_per_1m, cached_usd_per_1m)
@@ -114,6 +118,8 @@ class Settings:
     echo_cancel: bool = True
     notes_export_dir: Path | None = None
     notes_retention_days: int = 0
+    web_answers: bool = False
+    web_daily_cap: int = 20
 
 
 def load_settings(env_path: Path | None = None) -> Settings:
@@ -207,6 +213,10 @@ def load_settings(env_path: Path | None = None) -> Settings:
     if notes_retention_days < 0:
         raise ValueError("NOTES_RETENTION_DAYS cannot be negative (0 keeps notes forever)")
 
+    web_daily_cap = int(os.getenv("WEB_DAILY_CAP", "20"))
+    if web_daily_cap < 0:
+        raise ValueError("WEB_DAILY_CAP cannot be negative")
+
     return Settings(
         project_root=PROJECT_ROOT,
         db_path=db_path,
@@ -240,4 +250,6 @@ def load_settings(env_path: Path | None = None) -> Settings:
         echo_cancel=_parse_bool("ECHO_CANCEL", default="true"),
         notes_export_dir=notes_export_dir,
         notes_retention_days=notes_retention_days,
+        web_answers=_parse_bool("WEB_ANSWERS", default="false"),
+        web_daily_cap=web_daily_cap,
     )

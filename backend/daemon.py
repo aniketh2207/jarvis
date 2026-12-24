@@ -151,6 +151,8 @@ def collect_live_telemetry(
         "chirp_remaining": summary["chirp_free_tier_remaining"],
         "chirp_limit": summary["chirp_free_tier_limit"],
         "total_commands": summary["total_interactions"],
+        "web_today": repository.count_web_requests_today() if settings.web_answers else None,
+        "web_daily_cap": settings.web_daily_cap,
         "reply_times": repository.get_reply_times(),
         "timestamp": _utc_now_iso(),
     }
