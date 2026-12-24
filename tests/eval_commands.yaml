@@ -1,0 +1,135 @@
+# What Jarvis should do with each sentence, as speech recognition wrote it.
+# Checked by tests/test_eval_commands.py with the AI, the speakers and the PC itself replaced by fakes.
+#
+# route: local (default when "tool" is given), model (left to the AI), standby (goodbye), none (ignored)
+# args:  every argument that is not a default, so an unexpected extra one also fails
+# asks:  true when Jarvis must ask "yes or no" first and do nothing yet
+#
+# Lowest share of correct answers allowed in each category. Raise these, do not lower them.
+minimum_accuracy:
+  levels: 1.0
+  media: 1.0
+  apps: 1.0
+  timers: 1.0
+  notes: 1.0
+  routines: 1.0
+  status: 1.0
+  misheard: 1.0
+  noisy: 1.0
+  goodbye: 1.0
+  no_action: 1.0
+  model: 1.0
+
+cases:
+  levels:
+    - {say: "Set volume to 30.", tool: volume, action: set, args: {level: 30}}
+    - {say: "Volume twenty five", tool: volume, action: set, args: {level: 25}}
+    - {say: "Turn up the volume by 20%", tool: volume, action: increase, args: {level: 20}}
+    - {say: "Lower the volume", tool: volume, action: decrease, args: {level: 10}}
+    - {say: "Mute.", tool: volume, action: mute}
+    - {say: "Set the brightness to seventy percent", tool: brightness, action: set, args: {level: 70}}
+    - {say: "Dim the screen", tool: brightness, action: decrease, args: {level: 15}}
+    - {say: "What's the brightness?", tool: brightness, action: get}
+
+  media:
+    - {say: "Pause.", tool: media_focus, action: pause}
+    - {say: "Pause the media.", tool: media_focus, action: pause}
+    - {say: "Pause the video", tool: media_focus, action: pause}
+    - {say: "Play the media.", tool: media_focus, action: play}
+    - {say: "Resume the music", tool: media_focus, action: play}
+    - {say: "Stop the music", tool: media_focus, action: stop_media}
+    - {say: "Next song", tool: media_focus, action: next_track}
+    - {say: "Go back.", tool: media_focus, action: prev_track}
+    - {say: "Turn on do not disturb", tool: media_focus, action: focus_assist}
+
+  apps:
+    - {say: "Open Chrome", tool: apps, action: open, args: {app: chrome}}
+    - {say: "Launch the calculator.", tool: apps, action: open, args: {app: calculator}}
+    - {say: "Close VS Code", tool: apps, action: close, args: {app: vs code}}
+    - {say: "Close Chrome.", tool: apps, action: close, args: {app: chrome}, asks: true}
+    - {say: "Quit the terminal", tool: apps, action: close, args: {app: terminal}, asks: true}
+    - {say: "Lock the screen.", tool: media_focus, action: lock_screen, asks: true}
+    - {say: "Open workspace Jarvis", tool: workspace, action: open, args: {alias: jarvis}}
+
+  timers:
+    - {say: "Set a timer for 10 minutes.", tool: timers, action: set, args: {seconds: 600}}
+    - {say: "Set a timer for one hour and 30 minutes", tool: timers, action: set, args: {seconds: 5400}}
+    - {say: "Timer for half an hour", tool: timers, action: set, args: {seconds: 1800}}
+    - say: "Remind me to drink water in 30 minutes"
+      tool: timers
+      action: set
+      args: {seconds: 1800, label: drink water, is_reminder: true}
+    - {say: "How long is left?", tool: timers, action: list}
+    - {say: "Cancel the timer", tool: timers, action: cancel}
+    - {say: "Cancel all the timers.", tool: timers, action: cancel, args: {everything: true}}
+    - {say: "Snooze for 5 minutes", tool: timers, action: snooze, args: {seconds: 300}}
+    - {say: "Okay, set a timer for 2 minutes.", tool: timers, action: set, args: {seconds: 120}}
+
+  notes:
+    - {say: "Note that the printer needs paper.", tool: notes, action: add_note, args: {text: the printer needs paper}}
+    - {say: "Add buy milk to my to-do list", tool: notes, action: add_todo, args: {text: buy milk}}
+    - {say: "Okay, add library visit to my to-do list.", tool: notes, action: add_todo, args: {text: library visit}}
+    - {say: "Alright Jarvis, note that the desk is done", tool: notes, action: add_note, args: {text: the desk is done}}
+    - {say: "What are my to-dos?", tool: notes, action: list_todos}
+    - {say: "What are my notes?", tool: notes, action: list_notes}
+    - {say: "Mark buy milk as done", tool: notes, action: complete_todo, args: {text: buy milk}}
+    - {say: "Read my last note", tool: notes, action: read_last}
+    - {say: "Summarize my notes.", route: model}
+
+  routines:
+    - {say: "Run study mode.", tool: routine, action: run, args: {name: study mode}}
+    - {say: "Start my study routine", tool: routine, action: run, args: {name: study mode}}
+    - {say: "Switch off study mode", tool: routine, action: stop, args: {name: study mode}}
+
+  status:
+    - {say: "System status", tool: performance, action: summary}
+    - {say: "Battery and RAM", tool: performance, action: battery_ram}
+    - {say: "Check disk", tool: performance, action: disk}
+    - {say: "CPU usage?", tool: performance, action: cpu}
+
+  misheard:
+    - {say: "time for 10 minutes.", tool: timers, action: set, args: {seconds: 600}}
+    - {say: "I have one minute to the timer.", tool: timers, action: add, args: {seconds: 60}}
+    - {say: "snows for one minute.", tool: timers, action: snooze, args: {seconds: 60}}
+    - {say: "Cast all the timer", tool: timers, action: cancel, args: {everything: true}}
+    - {say: "run steady mode", tool: routine, action: run, args: {name: study mode}}
+    - {say: "Close not back.", tool: apps, action: close, args: {app: notepad}, asks: true}
+    - {say: "Close Noted.", tool: apps, action: close, args: {app: notepad}, asks: true}
+    - {say: "not the screen", tool: media_focus, action: lock_screen, asks: true}
+    - {say: "open crome", tool: apps, action: open, args: {app: chrome}}
+    - {say: "What are mine to do's", tool: notes, action: list_todos}
+    - {say: "Add by milk to my two do list", tool: notes, action: add_todo, args: {text: buy milk}}
+    - {say: "Take a brake", route: standby}
+    - {say: "Pause, break, take a fight.", route: standby}  # Probably "take a break"; must not pause media
+    - {say: "more sleep jars", route: model}  # Too unclear to act on
+    - {say: "close curser", route: model}  # Closing Cursor does not ask first, so it is never guessed
+
+  noisy:
+    - {say: "Hey Jarvis, mute", tool: volume, action: mute}
+    - {say: "jarvis, could you please set the volume to 40?", tool: volume, action: set, args: {level: 40}}
+    - {say: "OK open notepad", tool: apps, action: open, args: {app: notepad}}
+    - {say: "Stop the timer, Jarvis?", tool: timers, action: cancel}
+    - {say: "  PAUSE!!  ", tool: media_focus, action: pause}
+
+  goodbye:
+    - {say: "Thank you.", route: standby}
+    - {say: "Good work, take a break.", route: standby}
+    - {say: "Good work, thank you", route: standby}
+    - {say: "Thank you Jarvis, you can be on standby.", route: standby}
+    - {say: "Never mind", route: standby}
+
+  no_action:
+    - {say: "uh", route: none}
+    - {say: "...", route: none}
+    - {say: "Okay.", route: none}
+    - {say: "Thanks for watching!", route: none}
+
+  model:
+    - {say: "What's the capital of France?", route: model}
+    - {say: "Open Spotify", route: model}
+    - {say: "Set volume to 30 and open Chrome", route: model}
+    - {say: "Pause the timer discussion for a moment", route: model}
+    - {say: "Good work on the report, what is next?", route: model}
+    - {say: "It snows in December", route: model}
+    - {say: "Should I take a break or keep working?", route: model}
+    - {say: "Don't close Chrome", route: model}

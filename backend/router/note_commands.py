@@ -10,7 +10,7 @@ import re
 from backend.system_tools.notes import NoteCommand
 
 _LEAD_IN = re.compile(
-    r"^(?:(?:hey\s+)?jarvis\b|please\b|kindly\b|(?:can|could|would|will)\s+you\b)[\s,.]*", re.I
+    r"^(?:(?:hey\s+)?jarvis\b|(?:ok|okay|alright|all\s+right)\b|please\b|kindly\b|(?:can|could|would|will)\s+you\b)[\s,.]*", re.I
 )
 # "to-do" is also heard as "two do", "to doos" or "to do do"
 _TO = r"(?:to|two|too|2)"
