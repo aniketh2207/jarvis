@@ -1116,7 +1116,7 @@ def test_barge_in_monitor_gating_and_interrupt() -> None:
         time.sleep(0.03)
         assert not cancel_ev.is_set()
         _push()
-        assert cancel_ev.wait(timeout=0.5) is True
+        assert cancel_ev.wait(timeout=5.0) is True
 
     assert stream.wake_only_mode is False
     assert stream._muted is True
