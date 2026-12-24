@@ -669,7 +669,7 @@ class JarvisRepository:
                 """
                 SELECT latency_ms FROM interactions
                 WHERE route = ? AND status IN ('ok', 'needs_confirmation') AND latency_ms > 0
-                  AND raw_transcript NOT IN ('[wake-only]', '[timer]')
+                  AND raw_transcript NOT IN ('[wake-only]', '[timer]', '[alert]')
                 ORDER BY id DESC LIMIT ?
                 """,
                 (route, limit),

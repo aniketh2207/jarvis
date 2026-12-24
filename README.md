@@ -60,6 +60,7 @@ Key settings:
 - `NOTES_RETENTION_DAYS`: delete notes and finished to-dos after this many days (default `0`, keep them; open to-dos always stay).
 - `WEB_ANSWERS`: look up news, weather, prices and similar questions with Google Search (default `false`). 5,000 searches a month are free, then $14 per 1,000. `WEB_DAILY_CAP` limits web questions per day (default `20`).
 - `SCREEN_QUESTIONS`: allow "what's on my screen" (default `true`; Jarvis still asks the first time after each start).
+- `SPOKEN_ALERTS`: say when the battery is under 15% and unplugged or the Windows drive has under 10 GB free (default `false`), at most once an hour each and never in `QUIET_HOURS` (default `22:00-07:00`). Timers always ring.
 - `HUD_WS_HOST` / `HUD_WS_PORT`: loopback-only WebSocket bind address (default `127.0.0.1:8765`; non-loopback hosts are rejected).
 
 ## Running

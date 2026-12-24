@@ -82,7 +82,7 @@ P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10. Do P1 before adding more tools.
 ## P10. Spoken alerts
 > Optional proactive alerts, off by default: battery under 15% unplugged, disk under 10 GB, and finished timers (P2). Speak only when idle, at most once per hour per alert, never during a follow-up window, and obey a quiet hours setting. Tests for cooldowns and quiet hours.
 
-**Result:** _not done_
+**Result:** Done on 2026-12-24, off until `SPOKEN_ALERTS=true` (`backend/system_tools/alerts.py`). Says when the battery is under 15% and unplugged, or the Windows drive has under 10 GB free. Checked every 30 s only while Jarvis waits for the wake word, so an alert cannot interrupt a command, reply or follow-up window; each is said at most once an hour (counted from each start) and never in `QUIET_HOURS` (default 22:00-07:00). Finished timers were already spoken since P2. They stay on and ignore quiet hours, because the user set them on purpose. Not verified: a real low battery or full disk, mic and speakers.
 
 ---
 

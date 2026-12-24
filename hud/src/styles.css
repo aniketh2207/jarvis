@@ -188,6 +188,10 @@ body,
   border-color: #ff8a8a;
 }
 
+.private-use .size-controls {
+  display: none; /* The longer label must fit inside the window at small sizes */
+}
+
 .private-use .status-dot.on {
   background: #ffffff;
   box-shadow: 0 0 8px #ffffff;
