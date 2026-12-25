@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 from backend.config import load_settings
 from backend.daemon import HUD_STATES, HudEventBroadcaster, create_daemon_app
 from backend.db.repository import JarvisRepository
+from backend.main import run_daemon
 
 
 def test_broadcaster_state_validation_and_toast_payload() -> None:
@@ -269,3 +271,27 @@ def test_telemetry_says_what_jarvis_can_do(tmp_path: Path, monkeypatch: pytest.M
     assert after["abilities"]["voice"] is True
     assert after["uptime_s"] >= 0
     assert after["today"]["commands"] == 0
+
+
+def test_the_hud_knows_the_project_from_the_google_login(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "")
+    monkeypatch.setenv("GCP_PROJECT_ID", "")
+    seen: list[object] = []
+
+    def serve(app: object, **_options: object) -> None:
+        with TestClient(app) as client:  # type: ignore[arg-type]
+            seen.append(client.get("/telemetry").json()["abilities"]["ai"])
+
+    monkeypatch.setattr("uvicorn.run", serve)
+    monkeypatch.setattr("backend.main.run_voice_loop", lambda **_options: None)
+    run_daemon(
+        settings=load_settings(env_path=tmp_path / "nonexistent.env"),
+        repo=JarvisRepository(tmp_path / "jarvis.db"),
+        brain=SimpleNamespace(project_id="made-up-project"),  # type: ignore[arg-type]
+        tts=SimpleNamespace(),  # type: ignore[arg-type]
+        fast_path=SimpleNamespace(),  # type: ignore[arg-type]
+        ws_port=0,
+    )
+    assert seen == [True]

@@ -22,7 +22,7 @@ from backend.router.corrections import closest, correct_misheard
 from backend.router.location_commands import LocationCommand, parse_location_command
 from backend.router.note_commands import parse_note_command
 from backend.router.normalizer import is_compound_command, normalize_transcript
-from backend.router.screen_questions import parse_screen_question
+from backend.router.screen_questions import asks_to_watch_screen, parse_screen_question
 from backend.router.timer_commands import parse_several_timers, parse_timer_command
 from backend.router.web_questions import asks_about_here, needs_web
 from backend.system_tools.apps import manage_app, resolve_app_spec
@@ -332,8 +332,10 @@ class FastPathRouter:
             ),
         )
 
-    def _look_at_screen(self, area: ScreenArea, question: str) -> tuple[str, dict[str, Any]]:
-        """Take a picture for the model, asking first the first time."""
+    def _look_at_screen(
+        self, area: ScreenArea, question: str, *, instead_of_watching: bool = False
+    ) -> tuple[str, dict[str, Any]]:
+        """Take a picture for the model, asking first the first time or when watching was meant."""
         if not self.screen_questions:
             message = "Looking at the screen is switched off, sir."
             return ("screen", make_result("unsupported", "screen_capture", message))
@@ -344,8 +346,13 @@ class FastPathRouter:
                 "capture",
                 lambda: self._capture_screen(area, question),
                 pending_kwargs={"area": area, "question": question},
-                prompt="That sends a picture of your screen to Google, sir. Go ahead?",
-                always_ask=not self._may_look_at_screen,
+                prompt=(
+                    "I can't keep watching yet, sir. I can take one look, which sends a picture "
+                    "of your screen to Google. Shall I?"
+                    if instead_of_watching
+                    else "That sends a picture of your screen to Google, sir. Go ahead?"
+                ),
+                always_ask=instead_of_watching or not self._may_look_at_screen,
             ),
         )
 
@@ -806,6 +813,10 @@ class FastPathRouter:
                 match_result = ("location", self._location(location))
             elif action := parse_clipboard_command(normalized):
                 match_result = self._clipboard(action, raw_transcript)
+            elif asks_to_watch_screen(normalized):
+                match_result = self._look_at_screen(
+                    "screen", "What is on my screen?", instead_of_watching=True
+                )
             elif area := parse_screen_question(normalized):
                 match_result = self._look_at_screen(area, raw_transcript)
             if self._private is not None:

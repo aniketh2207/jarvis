@@ -20,6 +20,8 @@ from backend.db.repository import JarvisRepository
 from backend.main import process_transcript
 from backend.router import fast_path
 from backend.router.fast_path import FastPathRouter
+from backend.router.normalizer import normalize_transcript
+from backend.router.screen_questions import asks_to_watch_screen
 from backend.system_tools import screen
 from backend.system_tools.contracts import ConfirmationGate
 
@@ -151,6 +153,28 @@ def test_it_answers_even_while_a_question_is_open(jarvis: _Jarvis) -> None:
     jarvis.say("set a timer")  # Asks how long
     jarvis.say("explain this error")
     assert jarvis.spoken[-1] == "A made-up error, sir."
+
+
+@pytest.mark.parametrize(
+    "spoken",
+    ["Watch my screen.", "Can you keep an eye on my screen?", "Start watch mode",
+     "Watch my screen and tell me when the download finishes"],
+)
+def test_watching_is_not_possible_yet_but_one_look_is_offered(
+    jarvis: _Jarvis, spoken: str
+) -> None:
+    jarvis.say("What's on my screen?")
+    jarvis.say("yes")
+    jarvis.events.clear()
+    assert jarvis.say(spoken).startswith("I can't keep watching yet, sir.")  # Asks every time
+    assert jarvis.events == []
+    assert jarvis.say("yes") == "A made-up error, sir."
+    assert jarvis.requests[-1]["contents"][0].parts[1].text == "What is on my screen?"
+
+
+@pytest.mark.parametrize("spoken", ["Watch a movie", "Set my watch", "Play watch mode by someone"])
+def test_other_watching_is_left_alone(spoken: str) -> None:
+    assert not asks_to_watch_screen(normalize_transcript(spoken))
 
 
 def test_pictures_are_shrunk_but_never_enlarged() -> None:

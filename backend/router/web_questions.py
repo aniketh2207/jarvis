@@ -12,6 +12,8 @@ _ASKED_FOR = re.compile(
 _CURRENT = re.compile(
     r"\b(?:news|headlines|weather|forecast|temperature (?:in|at|outside)|"
     r"(?:is|will) it (?:be )?(?:rain|snow|sunny|hot|cold)\w*|"
+    r"(?:its|it is|is it) going to (?:be )?(?:rain|snow|sunny|hot|cold)\w*|"
+    r"need an umbrella|chances? of (?:rain|snow)|how (?:hot|cold|warm) is it|"
     r"(?:latest|newest|current|live|todays?|recent) (?:\w+ ){0,3}"
     r"(?:score|price|version|rate|release|update|president|prime minister|ceo|champion|match|game|"
     r"result|event|model|episode|season)s?|"
@@ -30,7 +32,8 @@ _LOCAL = re.compile(
 _FOLLOW_UP = re.compile(r"^(?:and|or|what about|how about|in|for)\b")
 
 _HERE = re.compile(
-    r"\b(?:(?:in|at|for|near|around) my (?:location|city|town|area|place)|near me|around here|here)\b"
+    r"\b(?:(?:in|at|for|near|around|to|of|from) my (?:current )?(?:location|city|town|area|place)|"
+    r"near me|around here|here)\b"
 )
 _WEATHER = re.compile(
     r"\b(?:weather|forecast|temperature|umbrella|rain\w*|snow\w*|sunny|hot|cold)\b"
@@ -42,7 +45,9 @@ _NO_PLACE_WORDS = frozenset(
     "weather forecast temperature umbrella rain raining rainy snow snowing snowy sunny hot cold "
     "today todays tomorrow tomorrows tonight now right outside this next week weekend morning "
     "afternoon evening night later day days hey jarvis and please monday tuesday wednesday thursday "
-    "friday saturday sunday".split()
+    "friday saturday sunday so well then again but actually also can could you want know id im "
+    "wondering let see if there any much very really looking looks feel feels feeling outdoors home "
+    "where live am my location city degrees celsius report update sir its gonna expect expected chance".split()
 )
 
 
