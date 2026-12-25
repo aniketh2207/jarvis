@@ -124,7 +124,7 @@ The HUD window intentionally uses `focus: false` and `WS_EX_NOACTIVATE` so it ne
 - **Timers & reminders:** "set a timer for 10 minutes", "remind me to drink water in 30 minutes", "how long is left", "add 5 minutes to the timer", "change the timer to 20 minutes", "rename the timer to pasta", "snooze", "cancel the timer"
 - **Notes & to-dos:** "note that the wifi code changed", "add buy milk to my to-do list", "what are my to-dos", "mark buy milk done" (also finds notes), "what are my notes", "read my last note", "export my notes", "summarize my notes", "delete the bank note" (asks first), "remove those two notes", "change 3 pm to 4 pm in the bank note", "add bring cash to my last note", "undo that" (for 5 minutes)
 - **Web answers (when switched on):** "my location is Hyderabad", "what's the weather", "what's the weather in Pune", "what's the latest news", "look up ..."
-- **Screen:** "what's on my screen", "explain this error"
+- **Screen:** "what's on my screen", "explain this error" ("watch my screen" offers one look; watching is not built yet)
 - **Clipboard:** "read my clipboard", "summarize my clipboard", "rewrite my clipboard more formally", "restore my clipboard"
 - **Routines:** "run study mode", "start my study routine", "switch off study mode" (puts volume and brightness back), "what routines do I have"
 - **Status:** "system status", "cpu usage", "check battery and ram usage"

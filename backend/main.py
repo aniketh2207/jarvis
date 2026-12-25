@@ -9,6 +9,7 @@ import re
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterable, Literal
 
@@ -1497,6 +1498,8 @@ def run_daemon(
 
     hud = HudEventBroadcaster()
     fast_path.on_private_use = hud.emit_private_use
+    # The project may come from the gcloud login, which only the AI client looks up
+    settings = replace(settings, google_cloud_project=brain.project_id)
     app = create_daemon_app(broadcaster=hud, repository=repo, settings=settings)
 
     def _voice_worker() -> None:

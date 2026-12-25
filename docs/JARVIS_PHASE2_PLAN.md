@@ -89,6 +89,8 @@ P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10. Do P1 before adding more tools.
 
 **Result:** Done on 2026-12-24. Media only plays on standby, so after "play the media" Jarvis now replies and goes straight there instead of listening for a follow-up. "My location is ..." is saved in the local database (`backend/router/location_commands.py`) and sent only with a web question about where the user is; without one, Jarvis asks for the place instead of letting the search guess. Settings was not in the list of allowed apps; it opens through its `ms-settings:` link. Box office questions and follow-ups starting with "or" use the web, and the model is told never to state live facts it did not look up. In 24 real web questions the model skipped the search once, so Jarvis now asks once more before giving up. Not verified: by voice.
 
+**Follow-up:** On 2026-12-25, after a voice test. The saved place is also used for "so, what is the weather currently?" and "the weather to my location", which had been answered for another city. "Watch my screen" says watching is not possible yet and offers one look, asking every time. The HUD showed AI, web and screen as off when the project comes from the gcloud login. Not verified: by voice, and on the HUD.
+
 ## P12. Edit, delete and undo notes
 > Delete notes and to-dos by words, number or "those two", always after a yes. Edit them, add to them, and undo the last change. All local.
 

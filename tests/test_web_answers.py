@@ -38,6 +38,9 @@ from backend.system_tools.contracts import ConfirmationGate
         "Dollar to rupee exchange rate",
         "What is the opening collection of doomsday?",
         "What's the weather in my city?",
+        "Do I need an umbrella today?",
+        "What's the chance of rain tonight?",
+        "So how cold is it in Delhi right now?",
     ],
 )
 def test_questions_that_need_the_web(spoken: str) -> None:
@@ -172,6 +175,11 @@ def test_a_saved_location_is_used_only_when_no_place_is_named(tmp_path: Path) ->
         ("What's the weather?", True),
         ("Will it rain tomorrow?", True),
         ("Petrol price near me", True),
+        ("So, what is the weather currently?", True),
+        ("I want you to give the weather to my location.", True),
+        ("What's the weather like where I live?", True),
+        ("Can you tell me if it's going to rain today?", True),
+        ("So, what's the weather in Delhi?", False),
         ("What's the weather in Mumbai?", False),
         ("What's the latest news?", False),
     ]:
