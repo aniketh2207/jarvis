@@ -44,6 +44,7 @@ class _Jarvis:
     def __init__(self, folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.repo = JarvisRepository(folder / "jarvis.db")
         self.repo.add_note("note", "a made-up note")
+        self.repo.replace_chrome_profiles({"personal": "Default", "work": "Profile 1"})
         self.gate = ConfirmationGate()
         self.router = FastPathRouter(
             repository=self.repo,
@@ -75,6 +76,9 @@ class _Jarvis:
                 "notes", command.action, _changed_fields(command)
             ),
         }
+        fakes["open_chrome"] = lambda _repo, action, what, *, profile, url="": _record(
+            "chrome", action, {"what": what} | ({"profile": profile} if profile else {})
+        )
         fakes["read_clipboard"] = lambda: "made-up text"
         for name, fake in fakes.items():
             monkeypatch.setattr(fast_path, name, fake)
