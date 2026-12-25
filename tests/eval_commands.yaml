@@ -140,6 +140,7 @@ cases:
     - {say: "What does this error mean?", tool: screen, action: capture, args: {area: window}, asks: true}
     - {say: "How do I fix the error?", tool: screen, action: capture, args: {area: window}, asks: true}
     - {say: "Watch my screen.", tool: screen, action: capture, args: {area: screen}, asks: true}
+    - {say: "Copy this error.", tool: screen, action: copy, args: {area: window}, asks: true}
     - {say: "How do I clean my screen?", route: model}
     - {say: "What's the screen resolution of an iPad?", route: model}
     - {say: "What is the code for France?", route: model}

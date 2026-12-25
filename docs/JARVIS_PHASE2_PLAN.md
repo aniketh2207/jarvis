@@ -99,7 +99,7 @@ P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10. Do P1 before adding more tools.
 ## P13. Screen follow-up questions
 > Keep the last picture in memory for about two minutes, so "what does the second line say?" works without a new one. Add "copy that error", which puts text from the screen on the clipboard.
 
-**Result:**
+**Result:** Done on 2026-12-25. The last picture stays in memory for two minutes (`PictureMemory` in `backend/system_tools/screen.py`) and follow-ups send it again, with the red HUD bar on and without asking twice. Keeping the picture rather than a transcript means one misread cannot affect every later answer. "The second line" works for the whole two minutes; "how do I fix it?" only right after a screen question, so other conversations are not taken over. "Copy that error" puts the exact text on the clipboard; missing text, a cut-off reply, a likely password or a clipboard changed meanwhile leave it alone, and "restore my clipboard" undoes it. Checked with the real model on a made-up error picture: the copied text matched exactly, for about 0.04 rupees a question. Not verified: by voice, on real screens, with the PC locked, and the red bar on the desktop HUD.
 
 ## P14. Watch Mode
 > A built-in routine started with "start watch mode", with what to look for ("tell me when the download finishes"). Asks once, then compares pictures of the active window on the PC every few seconds and sends one to the model only when something changed. Speaks only on a match. Ends on "stop watch mode", when done, or after a time limit. Has its own daily picture limit, keeps the red HUD bar on, and never writes a picture to disk. Do P13 first.

@@ -1,4 +1,4 @@
-"""Takes one picture of the screen or active window, in memory only."""
+"""Takes one picture of the screen or active window and keeps it briefly, in memory only."""
 
 from __future__ import annotations
 
@@ -6,7 +6,10 @@ import ctypes
 import ctypes.wintypes as wt
 import struct
 import sys
+import threading
+import time
 import zlib
+from dataclasses import dataclass, field
 from typing import Literal
 
 import numpy as np
@@ -15,11 +18,77 @@ ScreenArea = Literal["window", "screen"]
 
 MAX_SIDE = 1600  # Small text stays readable; the model charges the same up to this size
 MIN_WINDOW_SIDE = 120  # Anything smaller is not a window the user is reading
+PICTURE_KEPT_S = 120.0
 _PER_MONITOR_AWARE = ctypes.c_void_p(-4)
 _FRAME_BOUNDS = 9  # DWMWA_EXTENDED_FRAME_BOUNDS, which leaves out the invisible border
 _MONITOR_NEAREST = 2
 _SRCCOPY = 0x00CC0020
 _HALFTONE = 4
+_READ_DESKTOP = 0x0001
+
+
+@dataclass(frozen=True)
+class KeptPicture:
+    png: bytes = field(repr=False)
+    question: str  # What the user asked when it was taken, so that "it" makes sense later
+    expires_at: float
+
+
+class PictureMemory:
+    """Holds the latest picture for follow-up questions, and drops it when the time is up."""
+
+    def __init__(self, keep_for_s: float = PICTURE_KEPT_S) -> None:
+        self._keep_for_s = keep_for_s
+        self._kept: KeptPicture | None = None
+        self._timer: threading.Timer | None = None
+        self._lock = threading.Lock()
+
+    def keep(self, png: bytes, question: str) -> None:
+        picture = KeptPicture(png, question, time.monotonic() + self._keep_for_s)
+        timer = threading.Timer(self._keep_for_s, self._expire, args=(picture,))
+        timer.daemon = True
+        with self._lock:
+            self._drop()
+            self._kept, self._timer = picture, timer
+        timer.start()
+
+    def get(self) -> KeptPicture | None:
+        """Return the picture, unless the PC is locked: then anyone could be asking."""
+        kept = self._kept
+        # The timer can be late when the PC was asleep
+        if kept is None or (time.monotonic() < kept.expires_at and not is_locked()):
+            return kept
+        self.forget()
+        return None
+
+    def forget(self) -> None:
+        with self._lock:
+            self._drop()
+
+    def _expire(self, picture: KeptPicture) -> None:
+        with self._lock:
+            if self._kept is picture:  # A newer one has its own timer
+                self._drop()
+
+    def _drop(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+        self._kept = self._timer = None
+
+
+def is_locked() -> bool:
+    """Return True while Windows shows the lock screen or an administrator prompt."""
+    if sys.platform != "win32":
+        return False
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.OpenInputDesktop.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    user32.OpenInputDesktop.restype = wt.HANDLE
+    user32.CloseDesktop.argtypes = [wt.HANDLE]
+    desktop = user32.OpenInputDesktop(0, False, _READ_DESKTOP)
+    if not desktop:
+        return True
+    user32.CloseDesktop(desktop)
+    return False
 
 
 def scaled_size(width: int, height: int, limit: int = MAX_SIDE) -> tuple[int, int]:
