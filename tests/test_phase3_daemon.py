@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -284,7 +285,7 @@ def test_the_hud_knows_the_project_from_the_google_login(
         with TestClient(app) as client:  # type: ignore[arg-type]
             seen.append(client.get("/telemetry").json()["abilities"]["ai"])
 
-    monkeypatch.setattr("uvicorn.run", serve)
+    monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=serve))
     monkeypatch.setattr("backend.main.run_voice_loop", lambda **_options: None)
     run_daemon(
         settings=load_settings(env_path=tmp_path / "nonexistent.env"),
