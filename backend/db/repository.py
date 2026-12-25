@@ -393,6 +393,23 @@ class JarvisRepository:
                 "INSERT OR REPLACE INTO preferences (name, value) VALUES (?, ?)", (name, value)
             )
 
+    def list_chrome_profiles(self) -> dict[str, str]:
+        """Return the folder for each Chrome profile nickname, in the order they were set up."""
+        rows = self._read("SELECT nickname, folder FROM chrome_profiles ORDER BY rowid")
+        return {str(row["nickname"]): str(row["folder"]) for row in rows}
+
+    def replace_chrome_profiles(self, profiles: dict[str, str]) -> None:
+        """Save the nicknames chosen during setup instead of the earlier ones."""
+        conn = get_connection(self.db_path)
+        try:
+            with conn:  # Both or neither
+                conn.execute("DELETE FROM chrome_profiles")
+                conn.executemany(
+                    "INSERT INTO chrome_profiles (nickname, folder) VALUES (?, ?)", profiles.items()
+                )
+        finally:
+            conn.close()
+
     def list_recent_errors(self, limit: int = 10) -> list[dict[str, Any]]:
         """Return the most recent failed or unsupported interactions ordered newest-first."""
         conn = get_connection(self.db_path)

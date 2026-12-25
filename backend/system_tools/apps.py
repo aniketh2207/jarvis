@@ -163,7 +163,7 @@ def resolve_app_spec(app_name: str) -> AppSpec | None:
     return ALLOWED_APPS.get(canonical) if canonical else None
 
 
-def _resolve_executable(spec: AppSpec) -> str | None:
+def resolve_executable(spec: AppSpec) -> str | None:
     for candidate in spec.candidate_paths:
         if Path(candidate).exists():
             return candidate
@@ -313,7 +313,7 @@ def manage_app(
         )
 
     if op == "open":
-        exe = _resolve_executable(spec)
+        exe = resolve_executable(spec)
         if exe is None:
             return make_result(
                 "error",

@@ -77,6 +77,13 @@ ACTION_RISKS: dict[tuple[str, str], RiskLevel] = {
     ("screen", "capture"): "read",  # Also asks once per start, see FastPathRouter
     ("screen", "follow_up"): "read",  # Sends the same, already approved picture again
     ("screen", "copy"): "reversible",
+    ("chrome", "open"): "reversible",
+    ("chrome", "open_site"): "reversible",
+    ("chrome", "search"): "reversible",
+    ("chrome", "new_tab"): "reversible",
+    ("chrome", "set_default"): "reversible",
+    ("chrome", "forget_default"): "reversible",
+    ("chrome", "read_profiles"): "read",
     ("database", "cost_summary"): "read",
     ("database", "recent_interactions"): "read",
     ("database", "recent_costs"): "read",
