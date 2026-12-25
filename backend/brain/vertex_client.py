@@ -17,7 +17,7 @@ from google.genai import types
 from google.genai.errors import ClientError
 
 from backend.brain.circuit_breaker import DailyCircuitBreaker
-from backend.brain.private_context import PrivateContext
+from backend.brain.private_context import DEFAULT_TEMPERATURE, PrivateContext
 from backend.brain.streaming import SentenceSplitter
 from backend.config import (
     DEFAULT_USD_TO_INR,
@@ -391,6 +391,7 @@ class VertexBrainClient:
         tools: list[Any] | None = None,
         on_sentence: Callable[[str], None] | None = None,
         max_output_tokens: int | None = None,
+        temperature: float = DEFAULT_TEMPERATURE,
     ) -> Any:
         active_tools: list[Any] | None = None
         if include_tools:
@@ -403,7 +404,7 @@ class VertexBrainClient:
             kwargs: dict[str, Any] = {
                 "system_instruction": system_prompt,
                 "thinking_config": types.ThinkingConfig(thinking_level=level),
-                "temperature": 0.3,
+                "temperature": temperature,
                 "max_output_tokens": max_tokens,
             }
             if active_tools is not None:
@@ -585,6 +586,7 @@ class VertexBrainClient:
                 tools=active_tools,
                 on_sentence=on_sentence if active_tools is None else None,
                 max_output_tokens=private_context.max_output_tokens if private_context else None,
+                temperature=private_context.temperature if private_context else DEFAULT_TEMPERATURE,
             )
             _record_usage(response, is_retry=use_web and round_idx > 0)
             if use_web and round_idx == 0 and _skipped_the_search(response):

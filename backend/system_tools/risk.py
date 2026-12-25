@@ -75,6 +75,8 @@ ACTION_RISKS: dict[tuple[str, str], RiskLevel] = {
     ("clipboard", "rewrite"): "reversible",
     ("clipboard", "restore"): "reversible",
     ("screen", "capture"): "read",  # Also asks once per start, see FastPathRouter
+    ("screen", "follow_up"): "read",  # Sends the same, already approved picture again
+    ("screen", "copy"): "reversible",
     ("database", "cost_summary"): "read",
     ("database", "recent_interactions"): "read",
     ("database", "recent_costs"): "read",

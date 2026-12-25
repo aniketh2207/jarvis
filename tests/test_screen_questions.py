@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import struct
 import sys
+import time
 import zlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from google.genai import types
 
 from backend.brain.circuit_breaker import DailyCircuitBreaker
 from backend.brain.tool_registry import ToolExecutor
@@ -21,8 +23,9 @@ from backend.main import process_transcript
 from backend.router import fast_path
 from backend.router.fast_path import FastPathRouter
 from backend.router.normalizer import normalize_transcript
-from backend.router.screen_questions import asks_to_watch_screen
+from backend.router.screen_questions import asks_to_watch_screen, is_screen_follow_up
 from backend.system_tools import screen
+from backend.system_tools.clipboard import PrivateClipboardError
 from backend.system_tools.contracts import ConfirmationGate
 
 PERMISSION = "That sends a picture of your screen to Google, sir. Go ahead? Yes or no."
@@ -46,6 +49,15 @@ class _Jarvis:
         )
         self.router.on_private_use = self.hud.emit_private_use
         self.capture_error: OSError | None = None
+        self.answer = "A made-up error, sir."
+        self.finish_reason = types.FinishReason.STOP
+        self.while_thinking: Any = lambda: None
+        self.clipboard: str | Exception = "earlier text"
+        self.clipboard_version = 1
+        monkeypatch.setattr(fast_path, "read_clipboard", self._read_clipboard)
+        monkeypatch.setattr(fast_path, "write_clipboard", self.copy_by_hand)
+        monkeypatch.setattr(fast_path, "clipboard_version", lambda: self.clipboard_version)
+        monkeypatch.setattr(screen, "is_locked", lambda: False)
         monkeypatch.setattr(fast_path, "capture_png", self._capture)
         self.brain = VertexBrainClient(
             repository=self.repo,
@@ -69,12 +81,28 @@ class _Jarvis:
             raise self.capture_error
         return PICTURE
 
+    def _read_clipboard(self) -> str:
+        if isinstance(self.clipboard, Exception):
+            raise self.clipboard
+        return self.clipboard
+
+    def copy_by_hand(self, text: str) -> None:
+        self.clipboard, self.clipboard_version = text, self.clipboard_version + 1
+
     def _ask_model(self, **request: Any) -> Any:
         self.requests.append(request)
         self.events.append("model")
+        self.while_thinking()
+        candidates = [SimpleNamespace(finish_reason=self.finish_reason, content=None)]
         return SimpleNamespace(
-            text="A made-up error, sir.", function_calls=[], candidates=[], usage_metadata=None
+            text=self.answer, function_calls=[], candidates=candidates, usage_metadata=None
         )
+
+    def look(self) -> None:
+        """Ask about the screen and allow the picture."""
+        self.say("What's on my screen?")
+        self.say("yes")
+        self.events.clear()
 
     def say(self, transcript: str) -> str:
         def speak(text: Any, **_kw: Any) -> Any:
@@ -175,6 +203,163 @@ def test_watching_is_not_possible_yet_but_one_look_is_offered(
 @pytest.mark.parametrize("spoken", ["Watch a movie", "Set my watch", "Play watch mode by someone"])
 def test_other_watching_is_left_alone(spoken: str) -> None:
     assert not asks_to_watch_screen(normalize_transcript(spoken))
+
+
+@pytest.mark.parametrize(
+    "spoken",
+    ["What does that second line mean?", "Read line three", "How do I fix it?", "Explain that",
+     "What does that error mean?", "Tell me more", "What does it mean and how do I fix it?",
+     "Will it delete my files?", "What does this mean?"],
+)
+def test_a_follow_up_uses_the_same_picture(jarvis: _Jarvis, spoken: str) -> None:
+    jarvis.look()
+    assert jarvis.say(spoken) == "A made-up error, sir."
+    assert jarvis.events == [("hud", "screen"), "model", ("hud", "")]  # No new picture
+    picture, words = jarvis.requests[-1]["contents"][0].parts
+    assert picture.inline_data.data == PICTURE
+    assert words.text == f'{spoken} (Earlier I asked: "What\'s on my screen?")'
+    assert jarvis.repo.list_recent_tool_calls(limit=1)[0]["action"] == "follow_up"
+
+
+def test_after_another_subject_only_a_named_part_is_a_follow_up(jarvis: _Jarvis) -> None:
+    jarvis.look()
+    jarvis.say("What's the capital of France?")
+    jarvis.say("Explain that")
+    assert "PNG" not in str(jarvis.requests[-1]["contents"])
+    jarvis.say("What does the second line say?")
+    assert "PNG" in str(jarvis.requests[-1]["contents"])
+
+
+@pytest.mark.parametrize("spoken", ["Explain this error", "What's on my screen?"])
+def test_a_new_picture_replaces_the_old_one(jarvis: _Jarvis, spoken: str) -> None:
+    jarvis.look()
+    jarvis.say(spoken)
+    assert jarvis.events[1][0] == "capture"
+    jarvis.capture_error = OSError("no desktop")
+    jarvis.say(spoken)
+    jarvis.say("What does the second line say?")
+    assert "PNG" not in str(jarvis.requests[-1]["contents"])  # Not an older picture
+
+
+@pytest.mark.parametrize(
+    "spoken",
+    ["What time is it?", "How's it going?", "Is it raining?", "What is the bottom line?",
+     "What's the last line of the poem Ozymandias?", "What is the second largest city in India?",
+     "Which country has the most people that live in cities today?", "Turn it off",
+     "Read that and set a timer for five minutes", "Explain that and open Chrome",
+     "How long does it take to boil an egg?", "Is it windy outside?", "What day was it yesterday?",
+     "What else can you do?", "What do my notes say about it?", "Tell me when it is 5 pm",
+     "When did India win the last title?", "How do I add a second column?"],
+)
+def test_ordinary_questions_are_not_follow_ups(spoken: str) -> None:
+    assert not is_screen_follow_up(normalize_transcript(spoken), is_topic=True)
+
+
+def test_thank_you_ends_the_subject(jarvis: _Jarvis) -> None:
+    jarvis.look()
+    jarvis.say("Thank you")
+    jarvis.say("Explain that")
+    assert "PNG" not in str(jarvis.requests[-1]["contents"])
+
+
+def test_the_picture_is_dropped_when_the_time_is_up() -> None:
+    memory = screen.PictureMemory(keep_for_s=0.05)
+    memory.keep(PICTURE, "first")
+    memory.keep(PICTURE, "second")
+    assert "made-up" not in repr(memory.get())
+    deadline = time.monotonic() + 5
+    while memory._kept is not None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert memory._kept is None  # Without anyone asking for it
+
+
+def test_the_picture_is_dropped_when_the_pc_is_locked(
+    jarvis: _Jarvis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jarvis.look()
+    monkeypatch.setattr(screen, "is_locked", lambda: True)
+    jarvis.say("What does the second line say?")
+    assert "PNG" not in str(jarvis.requests[-1]["contents"])
+
+
+def test_copying_uses_the_exact_text_and_can_be_undone(jarvis: _Jarvis) -> None:
+    jarvis.look()
+    jarvis.answer = "```text\nKeyError: 'humidity'\n  at line 42\n```"
+    assert jarvis.say("Copy that error") == (
+        "Copied, sir. I read it from a picture, so check it before you rely on it. "
+        "Say 'restore my clipboard' to undo it."
+    )
+    assert jarvis.clipboard == "KeyError: 'humidity'\n  at line 42"
+    assert jarvis.events == [("hud", "screen"), "model", ("hud", "")]
+    assert jarvis.requests[-1]["config"].temperature == 0
+    assert "humidity" not in str(jarvis.brain.memory.get_turns())
+    assert all(b"humidity" not in f.read_bytes() for f in jarvis.folder.rglob("*") if f.is_file())
+    jarvis.say("Restore my clipboard")
+    assert jarvis.clipboard == "earlier text"
+
+
+@pytest.mark.parametrize(
+    "error",
+    ["0xC0000005", "at foo (C:\\Users\\me\\app\\index.js:10:15)", "src/App2.tsx:42:13 - error TS2322"],
+)
+def test_error_codes_and_paths_are_not_taken_for_passwords(jarvis: _Jarvis, error: str) -> None:
+    jarvis.look()
+    jarvis.answer = error
+    jarvis.say("Copy the whole error")
+    assert jarvis.clipboard == error
+
+
+def test_the_whole_screen_is_taken_when_it_is_named(jarvis: _Jarvis) -> None:
+    jarvis.look()
+    jarvis.say("Copy the text on my screen")
+    assert ("capture", "screen") in jarvis.events
+
+
+def test_copying_without_a_picture_asks_for_one(jarvis: _Jarvis) -> None:
+    jarvis.answer = "Disk full"
+    assert jarvis.say("Copy that error") == PERMISSION
+    assert jarvis.clipboard == "earlier text"
+    jarvis.say("yes")
+    assert ("capture", "window") in jarvis.events and jarvis.clipboard == "Disk full"
+
+
+@pytest.mark.parametrize(
+    ("answer", "reply"),
+    [
+        ("NOTHING_TO_COPY", "I couldn't find that in the picture"),
+        ("password: hunter2!", "That may hold a password"),
+        ("", "I couldn't finish that"),
+    ],
+)
+def test_the_clipboard_is_left_alone_when_there_is_nothing_safe_to_copy(
+    jarvis: _Jarvis, answer: str, reply: str
+) -> None:
+    jarvis.look()
+    jarvis.answer = answer
+    assert jarvis.say("Copy the second line").startswith(reply)
+    assert jarvis.clipboard == "earlier text"
+
+
+def test_a_cut_off_copy_or_a_changed_clipboard_changes_nothing(jarvis: _Jarvis) -> None:
+    jarvis.look()
+    jarvis.while_thinking = lambda: jarvis.copy_by_hand("something newer")
+    assert jarvis.say("Copy that error").startswith("You copied something else in the meantime")
+    assert jarvis.clipboard == "something newer"
+    jarvis.while_thinking = lambda: None
+    jarvis.finish_reason = types.FinishReason.MAX_TOKENS
+    assert jarvis.say("Copy that error").startswith("I couldn't finish that")
+    assert jarvis.clipboard == "something newer"
+
+
+@pytest.mark.parametrize("before", ["", "password: hunter2!", PrivateClipboardError()])
+def test_undo_is_offered_only_for_text_that_may_be_kept(
+    jarvis: _Jarvis, before: str | Exception
+) -> None:
+    jarvis.look()
+    jarvis.say("Copy that error")  # Keeps "earlier text", which must not come back later
+    jarvis.clipboard = before
+    assert "restore" not in jarvis.say("Copy that error")
+    assert jarvis.say("Restore my clipboard") == "There is nothing to put back, sir."
 
 
 def test_pictures_are_shrunk_but_never_enlarged() -> None:

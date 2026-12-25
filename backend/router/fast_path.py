@@ -12,6 +12,8 @@ from backend.brain.private_context import (
     CLIPBOARD_REWRITE_INSTRUCTION,
     CLIPBOARD_SUMMARY_INSTRUCTION,
     NOTES_INSTRUCTION,
+    NOTHING_TO_COPY,
+    SCREEN_COPY_INSTRUCTION,
     SCREEN_INSTRUCTION,
     PrivateContext,
 )
@@ -22,13 +24,19 @@ from backend.router.corrections import closest, correct_misheard
 from backend.router.location_commands import LocationCommand, parse_location_command
 from backend.router.note_commands import parse_note_command
 from backend.router.normalizer import is_compound_command, normalize_transcript
-from backend.router.screen_questions import asks_to_watch_screen, parse_screen_question
+from backend.router.screen_questions import (
+    asks_to_watch_screen,
+    is_screen_follow_up,
+    parse_screen_copy,
+    parse_screen_question,
+)
 from backend.router.timer_commands import parse_several_timers, parse_timer_command
 from backend.router.web_questions import asks_about_here, needs_web
 from backend.system_tools.apps import manage_app, resolve_app_spec
 from backend.system_tools.brightness import control_brightness
 from backend.system_tools.clipboard import (
     PrivateClipboardError,
+    clipboard_version,
     looks_secret,
     read_clipboard,
     write_clipboard,
@@ -53,7 +61,7 @@ from backend.system_tools.routines import (
     join_phrases,
     short_name,
 )
-from backend.system_tools.screen import ScreenArea, capture_png
+from backend.system_tools.screen import KeptPicture, PictureMemory, ScreenArea, capture_png
 from backend.system_tools.timers import TimerCommand, run_timer_command, set_several
 from backend.system_tools.volume import control_volume
 from backend.system_tools.workspace import open_workspace
@@ -194,8 +202,11 @@ class FastPathRouter:
         self._note_memory = NoteMemory()
         self.screen_questions = screen_questions
         self._may_look_at_screen = False  # Asked once each time Jarvis is started
+        self._picture = PictureMemory()
+        self._screen_is_topic = False  # Set when a question is about the picture ...
+        self._screen_was_topic = False  # ... and this says the one before was
         self._private: PrivateContext | None = None
-        self._clipboard_before: str | None = None  # What the last rewrite replaced
+        self._clipboard_before: str | None = None  # What the last rewrite or copy replaced
         # Told what is being taken from the PC, so the HUD can show it
         self.on_private_use: Callable[[str], None] = lambda _what: None
         self._paused_routine: _PausedRoutine | None = None
@@ -333,7 +344,12 @@ class FastPathRouter:
         )
 
     def _look_at_screen(
-        self, area: ScreenArea, question: str, *, instead_of_watching: bool = False
+        self,
+        area: ScreenArea,
+        question: str,
+        *,
+        to_copy: bool = False,
+        instead_of_watching: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         """Take a picture for the model, asking first the first time or when watching was meant."""
         if not self.screen_questions:
@@ -343,9 +359,9 @@ class FastPathRouter:
             "screen",
             self.runner.run(
                 "screen",
-                "capture",
-                lambda: self._capture_screen(area, question),
-                pending_kwargs={"area": area, "question": question},
+                "copy" if to_copy else "capture",
+                lambda: self._capture_screen(area, question, to_copy=to_copy),
+                pending_kwargs={"area": area, "question": question, "to_copy": to_copy},
                 prompt=(
                     "I can't keep watching yet, sir. I can take one look, which sends a picture "
                     "of your screen to Google. Shall I?"
@@ -356,8 +372,11 @@ class FastPathRouter:
             ),
         )
 
-    def _capture_screen(self, area: ScreenArea, question: str) -> dict[str, Any]:
+    def _capture_screen(
+        self, area: ScreenArea, question: str, *, to_copy: bool = False
+    ) -> dict[str, Any]:
         self.on_private_use("screen")
+        self._picture.forget()
         try:
             picture = capture_png(area)
         except OSError as exc:
@@ -366,10 +385,89 @@ class FastPathRouter:
                 "error", "screen_capture", "I couldn't take a picture of the screen, sir.",
                 {"reason": str(exc)},
             )
+        self._picture.keep(picture, question)
+        return self._ask_about_picture(picture, question, to_copy=to_copy)
+
+    def _ask_about_picture(self, png: bytes, question: str, *, to_copy: bool) -> dict[str, Any]:
+        """Hand the picture to the model, to answer or to put its text on the clipboard."""
+        self._screen_is_topic = True
+        if not to_copy:
+            self._private = PrivateContext(
+                "screen", SCREEN_INSTRUCTION, question=question, image_png=png
+            )
+            return make_result("ok", "screen_capture", "Looking at the screen, sir.")
+        try:
+            version = clipboard_version()
+        except OSError:
+            return make_result("error", "screen_copy", "I couldn't open the clipboard, sir.")
         self._private = PrivateContext(
-            "screen", SCREEN_INSTRUCTION, question=question, image_png=picture
+            "screen",
+            SCREEN_COPY_INSTRUCTION,
+            question=question,
+            image_png=png,
+            max_output_tokens=4096,
+            temperature=0.0,
+            finish=lambda text: self._copy_from_picture(text, version),
         )
-        return make_result("ok", "screen_capture", "Looking at the screen, sir.")
+        return make_result("ok", "screen_copy", "Copying, sir.")
+
+    def _match_screen(self, normalized: str, request: str) -> tuple[str, dict[str, Any]] | None:
+        """Handle a question about the screen, a follow-up about its picture, or "copy that"."""
+        if asks_to_watch_screen(normalized):
+            return self._look_at_screen("screen", "What is on my screen?", instead_of_watching=True)
+        kept = self._picture.get() if self.screen_questions else None
+        is_topic = self._screen_was_topic and kept is not None
+        copy = parse_screen_copy(normalized, is_topic=is_topic)
+        follows_up = copy == "same" or (
+            copy is None
+            and not needs_web(normalized)
+            and is_screen_follow_up(normalized, is_topic=is_topic)
+        )
+        if kept is not None and follows_up:
+            return self._reuse_picture(kept, request, to_copy=copy is not None)
+        if copy is not None:
+            area = "window" if copy == "same" else copy
+            return self._look_at_screen(area, request, to_copy=True)
+        if area := parse_screen_question(normalized):
+            return self._look_at_screen(area, request)
+        return None
+
+    def _reuse_picture(
+        self, kept: KeptPicture, request: str, *, to_copy: bool
+    ) -> tuple[str, dict[str, Any]]:
+        def _run() -> dict[str, Any]:
+            self.on_private_use("screen")
+            question = f'{request} (Earlier I asked: "{kept.question}")'
+            return self._ask_about_picture(kept.png, question, to_copy=to_copy)
+
+        return ("screen", self.runner.run("screen", "copy" if to_copy else "follow_up", _run))
+
+    def _copy_from_picture(self, text: str, version: int) -> dict[str, Any]:
+        """Put the text the model read on the clipboard, unless something else was copied."""
+        text = re.sub(r"\A```\w*\n(.*?)\n?```\Z", r"\1", text.strip(), flags=re.S)
+        if not text or NOTHING_TO_COPY in text:
+            message = "I couldn't find that in the picture, sir, so your clipboard is unchanged."
+            return make_result("error", "screen_copy", message)
+        if looks_secret(text, guess=False):  # It stays on this PC, and errors hold odd codes
+            message = "That may hold a password, key or card number, sir, so I didn't copy it."
+            return make_result("unsupported", "screen_copy", message)
+        try:
+            if clipboard_version() != version:
+                message = "You copied something else in the meantime, sir, so I left it alone."
+                return make_result("error", "screen_copy", message)
+            try:
+                before = read_clipboard()
+            except PrivateClipboardError:
+                before = ""
+            write_clipboard(text)
+        except OSError:
+            return make_result("error", "screen_copy", "I couldn't update the clipboard, sir.")
+        # An older text must not come back later, so this is cleared when nothing can be kept
+        self._clipboard_before = before if before.strip() and not looks_secret(before) else None
+        message = "Copied, sir. I read it from a picture, so check it before you rely on it."
+        if self._clipboard_before is not None:
+            message += " Say 'restore my clipboard' to undo it."
+        return make_result("ok", "screen_copy", message)
 
     def _clipboard(self, action: ClipboardAction, request: str) -> tuple[str, dict[str, Any]]:
         def _run() -> dict[str, Any]:
@@ -470,7 +568,7 @@ class FastPathRouter:
             )
         if pending.tool_name == "screen":
             self._may_look_at_screen = True
-            return self._capture_screen(pending.kwargs["area"], pending.kwargs["question"])
+            return self._capture_screen(**pending.kwargs)
         if pending.tool_name == "notes":
             return delete_notes(self.repository, pending.kwargs["ids"], self._note_memory)
         return make_result(
@@ -680,7 +778,9 @@ class FastPathRouter:
         return self._open_question is not None
 
     def forget_question(self) -> None:
+        """Forget what was being talked about, after "thank you"."""
         self._open_question = None
+        self._screen_is_topic = False
 
     def _answer(self, asked: _OpenQuestion, normalized: str) -> FastPathMatch | None:
         """Finish the command Jarvis asked about, or return None if this is no clear answer."""
@@ -741,6 +841,7 @@ class FastPathRouter:
     def route(self, raw_transcript: str) -> FastPathMatch | None:
         """Attempt deterministic local routing; return None to fall through to Vertex AI."""
         self._private = None
+        self._screen_was_topic, self._screen_is_topic = self._screen_is_topic, False
         self._play_requested = False
         match = self._route(raw_transcript)
         if match is not None and match.result["action"] == "media_play":
@@ -813,12 +914,8 @@ class FastPathRouter:
                 match_result = ("location", self._location(location))
             elif action := parse_clipboard_command(normalized):
                 match_result = self._clipboard(action, raw_transcript)
-            elif asks_to_watch_screen(normalized):
-                match_result = self._look_at_screen(
-                    "screen", "What is on my screen?", instead_of_watching=True
-                )
-            elif area := parse_screen_question(normalized):
-                match_result = self._look_at_screen(area, raw_transcript)
+            else:
+                match_result = self._match_screen(normalized, raw_transcript)
             if self._private is not None:
                 return None
         if match_result is None and not exact and (corrected := correct_misheard(normalized)):

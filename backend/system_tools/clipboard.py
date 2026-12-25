@@ -33,12 +33,17 @@ class PrivateClipboardError(Exception):
     """The program that copied the text asked others not to use it."""
 
 
-def looks_secret(text: str) -> bool:
-    """Return True when the text seems to hold a password, key or card number."""
+def looks_secret(text: str, *, guess: bool = True) -> bool:
+    """Return True when the text seems to hold a password, key or card number.
+
+    `guess` also counts random-looking words, which error codes and file paths often are.
+    """
     if _KNOWN_KEYS.search(text) or _LABELLED.search(text):
         return True
     if any(_passes_card_check(match.group()) for match in _CARD.finditer(text)):
         return True
+    if not guess:
+        return False
     words = [word.strip("\"'`,;()[]<>") for word in text.split()]
     alone = len(words) == 1
     return any(_looks_random(word, shortest=8 if alone else 20) for word in words)
@@ -112,6 +117,11 @@ def read_clipboard() -> str:
             kernel32.GlobalUnlock(handle)
     finally:
         user32.CloseClipboard()
+
+
+def clipboard_version() -> int:
+    """Return a number that changes whenever anything is copied."""
+    return int(_libraries()[0].GetClipboardSequenceNumber())
 
 
 def write_clipboard(text: str) -> None:
