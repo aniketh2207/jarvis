@@ -292,7 +292,7 @@ def test_the_hud_knows_the_project_from_the_google_login(
         repo=JarvisRepository(tmp_path / "jarvis.db"),
         brain=SimpleNamespace(project_id="made-up-project"),  # type: ignore[arg-type]
         tts=SimpleNamespace(),  # type: ignore[arg-type]
-        fast_path=SimpleNamespace(),  # type: ignore[arg-type]
+        fast_path=SimpleNamespace(watch=None),  # type: ignore[arg-type]
         ws_port=0,
     )
     assert seen == [True]

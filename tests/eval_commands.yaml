@@ -19,6 +19,7 @@ minimum_accuracy:
   goodbye: 1.0
   no_action: 1.0
   screen: 1.0
+  watch: 1.0
   clipboard: 1.0
   chrome: 1.0
   model: 1.0
@@ -140,11 +141,21 @@ cases:
     - {say: "Explain this error.", tool: screen, action: capture, args: {area: window}, asks: true}
     - {say: "What does this error mean?", tool: screen, action: capture, args: {area: window}, asks: true}
     - {say: "How do I fix the error?", tool: screen, action: capture, args: {area: window}, asks: true}
-    - {say: "Watch my screen.", tool: screen, action: capture, args: {area: screen}, asks: true}
     - {say: "Copy this error.", tool: screen, action: copy, args: {area: window}, asks: true}
     - {say: "How do I clean my screen?", route: model}
     - {say: "What's the screen resolution of an iPad?", route: model}
     - {say: "What is the code for France?", route: model}
+
+  watch:  # "Watch my screen" alone asks what to look for
+    - {say: "Watch my screen and tell me when the download finishes.", tool: watch, action: start, args: {what: the download finishes}, asks: true}
+    - {say: "Can you keep an eye on this window and let me know if there's an error?", tool: watch, action: start, args: {what: there's an error}, asks: true}
+    - {say: "Start watch mode for a new message.", tool: watch, action: start, args: {what: a new message}, asks: true}
+    - {say: "Watch my screen until it reaches 90 percent", tool: watch, action: start, args: {what: it reaches 90 percent}, asks: true}
+    - {say: "Watch my screen.", route: local}
+    - {say: "Stop watch mode.", route: local}
+    - {say: "Stopwatch mode", route: local}
+    - {say: "Are you still watching?", route: local}
+    - {say: "What should I watch tonight?", route: model}
 
   clipboard:  # "local" is read aloud here; "model" sends the text to the AI
     - {say: "Read my clipboard.", route: local}

@@ -132,10 +132,11 @@ class Settings:
     echo_cancel: bool = True
     notes_export_dir: Path | None = None
     notes_retention_days: int = 0
-    web_answers: bool = False
+    web_answers: bool = True
     web_daily_cap: int = 20
     screen_questions: bool = True
-    spoken_alerts: bool = False
+    watch_daily_pictures: int = 60
+    spoken_alerts: bool = True
     quiet_hours: QuietHours | None = None
 
 
@@ -234,6 +235,10 @@ def load_settings(env_path: Path | None = None) -> Settings:
     if web_daily_cap < 0:
         raise ValueError("WEB_DAILY_CAP cannot be negative")
 
+    watch_daily_pictures = int(os.getenv("WATCH_DAILY_PICTURES", "60"))
+    if watch_daily_pictures < 0:
+        raise ValueError("WATCH_DAILY_PICTURES cannot be negative")
+
     return Settings(
         project_root=PROJECT_ROOT,
         db_path=db_path,
@@ -267,9 +272,10 @@ def load_settings(env_path: Path | None = None) -> Settings:
         echo_cancel=_parse_bool("ECHO_CANCEL", default="true"),
         notes_export_dir=notes_export_dir,
         notes_retention_days=notes_retention_days,
-        web_answers=_parse_bool("WEB_ANSWERS", default="false"),
+        web_answers=_parse_bool("WEB_ANSWERS", default="true"),
         web_daily_cap=web_daily_cap,
         screen_questions=_parse_bool("SCREEN_QUESTIONS", default="true"),
-        spoken_alerts=_parse_bool("SPOKEN_ALERTS", default="false"),
+        watch_daily_pictures=watch_daily_pictures,
+        spoken_alerts=_parse_bool("SPOKEN_ALERTS", default="true"),
         quiet_hours=parse_quiet_hours(os.getenv("QUIET_HOURS", "22:00-07:00")),
     )

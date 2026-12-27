@@ -542,6 +542,7 @@ class JarvisRepository:
         tts_chars: int = 0,
         web_request: bool = False,
         web_searches: int = 0,
+        watch_request: bool = False,
         cost_usd: float = 0.0,
         cost_inr: float = 0.0,
         fx_rate_inr: float = DEFAULT_USD_TO_INR,
@@ -556,8 +557,9 @@ class JarvisRepository:
                 INSERT INTO cost_ledger (
                     timestamp, interaction_id, service, model_or_voice,
                     input_tokens, output_tokens, thought_tokens, cached_tokens,
-                    tts_chars, web_request, web_searches, cost_usd, cost_inr, fx_rate_inr
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    tts_chars, web_request, web_searches, watch_request,
+                    cost_usd, cost_inr, fx_rate_inr
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     ts,
@@ -571,6 +573,7 @@ class JarvisRepository:
                     tts_chars,
                     int(web_request),
                     web_searches,
+                    int(watch_request),
                     cost_usd,
                     cost_inr,
                     fx_rate_inr,
@@ -588,6 +591,17 @@ class JarvisRepository:
             """
             SELECT COUNT(*) AS cnt FROM cost_ledger
             WHERE web_request = 1 AND timestamp >= ? AND timestamp < ?
+            """,
+            _local_day_bounds_utc(now=now),
+        )
+        return int(rows[0]["cnt"])
+
+    def count_watch_pictures_today(self, *, now: datetime | None = None) -> int:
+        """Count the pictures Watch Mode sent today (local calendar day)."""
+        rows = self._read(
+            """
+            SELECT COUNT(*) AS cnt FROM cost_ledger
+            WHERE watch_request = 1 AND timestamp >= ? AND timestamp < ?
             """,
             _local_day_bounds_utc(now=now),
         )
@@ -614,6 +628,7 @@ class JarvisRepository:
     ) -> int:
         """Count Vertex AI calls for today's local calendar day (or explicit UTC/local date).
 
+        Pictures sent by Watch Mode are left out, because they have a limit of their own.
         Timestamps remain stored in UTC; local calendar boundaries are converted to UTC
         half-open ranges so indexed lookups stay fast.
         """
@@ -627,7 +642,8 @@ class JarvisRepository:
                 """
                 SELECT COUNT(*) AS cnt
                 FROM cost_ledger
-                WHERE service = 'vertex_ai' AND timestamp >= ? AND timestamp < ?
+                WHERE service = 'vertex_ai' AND watch_request = 0
+                  AND timestamp >= ? AND timestamp < ?
                 """,
                 (start_ts, end_ts),
             ).fetchone()
@@ -715,7 +731,7 @@ class JarvisRepository:
                 """
                 SELECT latency_ms FROM interactions
                 WHERE route = ? AND status IN ('ok', 'needs_confirmation') AND latency_ms > 0
-                  AND raw_transcript NOT IN ('[wake-only]', '[timer]', '[alert]')
+                  AND raw_transcript NOT IN ('[wake-only]', '[timer]', '[alert]', '[watch]')
                 ORDER BY id DESC LIMIT ?
                 """,
                 (route, limit),
@@ -746,7 +762,7 @@ class JarvisRepository:
                    COALESCE(SUM(status IN ('error', 'unsupported')), 0) AS failed
             FROM interactions
             WHERE timestamp >= ? AND timestamp < ?
-              AND raw_transcript NOT IN ('[wake-only]', '[timer]', '[alert]')
+              AND raw_transcript NOT IN ('[wake-only]', '[timer]', '[alert]', '[watch]')
             """,
             (day_start, day_end),
         )[0]
@@ -828,7 +844,8 @@ class JarvisRepository:
                 """
                 SELECT COUNT(*) AS cnt
                 FROM cost_ledger
-                WHERE service = 'vertex_ai' AND timestamp >= ? AND timestamp < ?
+                WHERE service = 'vertex_ai' AND watch_request = 0
+                  AND timestamp >= ? AND timestamp < ?
                 """,
                 (day_start, day_end),
             ).fetchone()

@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from backend.system_tools.contracts import make_result
 
-QuestionKind = Literal["which_timer", "timer_length", "note_text", "which_todo"]
+QuestionKind = Literal["which_timer", "timer_length", "note_text", "which_todo", "watch_for"]
 
 
 @dataclass(frozen=True)
@@ -23,7 +23,7 @@ class Choice:
 @dataclass(frozen=True)
 class Question:
     kind: QuestionKind
-    command: Any  # The TimerCommand or NoteCommand to finish once answered
+    command: Any  # The TimerCommand, NoteCommand or WatchCommand to finish once answered
     choices: tuple[Choice, ...] = ()
 
 

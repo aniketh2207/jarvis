@@ -17,7 +17,13 @@ from google.genai import types
 from google.genai.errors import ClientError
 
 from backend.brain.circuit_breaker import DailyCircuitBreaker
-from backend.brain.private_context import DEFAULT_TEMPERATURE, PrivateContext
+from backend.brain.private_context import (
+    DEFAULT_TEMPERATURE,
+    WATCH_FIRST_LOOK,
+    WATCH_INSTRUCTION,
+    WATCH_LATER_LOOK,
+    PrivateContext,
+)
 from backend.brain.streaming import SentenceSplitter
 from backend.config import (
     DEFAULT_USD_TO_INR,
@@ -26,6 +32,7 @@ from backend.config import (
     WEB_SEARCHES_FREE_PER_MONTH,
 )
 from backend.db.repository import JarvisRepository
+from backend.system_tools.watch import WatchAnswer
 
 if TYPE_CHECKING:
     from backend.brain.tool_registry import ToolExecutor
@@ -39,6 +46,11 @@ _TOOL_STATUS_SEVERITY: dict[str, int] = {
     "error": 3,
 }
 MAX_TOOL_ROUNDS = 4
+MAX_WATCH_CHARS = 300
+_WATCH_ANSWER = re.compile(
+    r"NOW:\s*(?P<now>\S.*?)\s*HAPPENED:\s*(?P<happened>YES|NO)\b\W*(?:SAY:\s*(?P<say>.*))?",
+    re.IGNORECASE | re.DOTALL,
+)
 DEFAULT_VERTEX_TIMEOUT_S = 20.0
 CONNECTION_KEPT_S = 200.0  # Reconnecting costs about 0.25 s; the library default is 5 s
 
@@ -202,6 +214,16 @@ class BrainResponse:
     final_status: str = "ok"
     error_message: str | None = None
     is_whole: bool = True  # False when the model returned nothing or ran out of room
+
+
+def _count_tokens(response: Any) -> dict[str, int]:
+    usage = getattr(response, "usage_metadata", None)
+    return {
+        "input_tokens": int(getattr(usage, "prompt_token_count", 0) or 0),
+        "output_tokens": int(getattr(usage, "candidates_token_count", 0) or 0),
+        "thought_tokens": int(getattr(usage, "thoughts_token_count", 0) or 0),
+        "cached_tokens": int(getattr(usage, "cached_content_token_count", 0) or 0),
+    }
 
 
 class ConversationMemory:
@@ -443,6 +465,42 @@ class VertexBrainClient:
                 ) from exc
             raise
 
+    def look_for(self, request: str, image_png: bytes, first_note: str) -> WatchAnswer:
+        """Say whether a picture of the watched window shows what the user is waiting for.
+
+        This has its own daily limit, so it does not use up the one for questions.
+        """
+        when = WATCH_LATER_LOOK.format(note=first_note) if first_note else WATCH_FIRST_LOOK
+        picture = types.Part.from_bytes(data=image_png, mime_type="image/png")
+        words = types.Part.from_text(text=f"The user asked: {request}\n{when}")
+        response = None
+        try:
+            response = self._call_model(
+                [types.Content(role="user", parts=[picture, words])],
+                WATCH_INSTRUCTION,
+                include_tools=False,
+                temperature=0.0,
+            )
+        finally:  # A picture whose answer never came was sent too, so it counts
+            tokens = _count_tokens(response)
+            cost_usd, cost_inr = self.calculate_cost(**tokens)
+            self.repository.log_cost(
+                service="vertex_ai",
+                model_or_voice=self.model,
+                **tokens,
+                watch_request=True,
+                cost_usd=cost_usd,
+                cost_inr=cost_inr,
+                fx_rate_inr=self.fx_rate_inr,
+            )
+        self._last_contact = time.monotonic()
+        answer = _WATCH_ANSWER.fullmatch((getattr(response, "text", None) or "").strip())
+        if answer is None:
+            raise ValueError("The model did not say whether it was there")
+        seen = answer["happened"].upper() == "YES"
+        text = (seen and answer["say"]) or answer["now"]
+        return WatchAnswer(seen=seen, text=" ".join(text.split())[:MAX_WATCH_CHARS])
+
     def generate_reply(
         self,
         transcript: str,
@@ -535,18 +593,8 @@ class VertexBrainClient:
 
         def _record_usage(resp: Any, *, is_retry: bool = False) -> None:
             nonlocal total_in, total_out, total_thought, total_cached, total_cost_usd, total_cost_inr
-            usage = getattr(resp, "usage_metadata", None)
-            in_tok = int(getattr(usage, "prompt_token_count", 0) or 0)
-            out_tok = int(getattr(usage, "candidates_token_count", 0) or 0)
-            thought_tok = int(getattr(usage, "thoughts_token_count", 0) or 0)
-            cached_tok = int(getattr(usage, "cached_content_token_count", 0) or 0)
-
-            step_usd, step_inr = self.calculate_cost(
-                input_tokens=in_tok,
-                output_tokens=out_tok,
-                thought_tokens=thought_tok,
-                cached_tokens=cached_tok,
-            )
+            tokens = _count_tokens(resp)
+            step_usd, step_inr = self.calculate_cost(**tokens)
             searches = 0
             if use_web and _web_sources(resp):  # Google bills a search only if it found a source
                 searches = len(getattr(_grounding(resp), "web_search_queries", None) or []) or 1
@@ -558,10 +606,7 @@ class VertexBrainClient:
                 service="vertex_ai",
                 model_or_voice=self.model,
                 interaction_id=interaction_id,
-                input_tokens=in_tok,
-                output_tokens=out_tok,
-                thought_tokens=thought_tok,
-                cached_tokens=cached_tok,
+                **tokens,
                 web_request=use_web and not is_retry,
                 web_searches=searches,
                 cost_usd=step_usd,
@@ -569,10 +614,10 @@ class VertexBrainClient:
                 fx_rate_inr=self.fx_rate_inr,
             )
 
-            total_in += in_tok
-            total_out += out_tok
-            total_thought += thought_tok
-            total_cached += cached_tok
+            total_in += tokens["input_tokens"]
+            total_out += tokens["output_tokens"]
+            total_thought += tokens["thought_tokens"]
+            total_cached += tokens["cached_tokens"]
             total_cost_usd += step_usd
             total_cost_inr += step_inr
 

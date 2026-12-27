@@ -152,6 +152,7 @@ const EVENT_NAMES: Record<string, string> = {
   "[wake-only]": "Hey Jarvis",
   "[timer]": "Timer finished",
   "[alert]": "Spoken alert",
+  "[watch]": "Watch Mode",
   "[note]": "Note or to-do",
 };
 

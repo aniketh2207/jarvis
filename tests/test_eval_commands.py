@@ -17,6 +17,8 @@ from backend.router.fast_path import FastPathRouter
 from backend.system_tools.apps import resolve_app_spec
 from backend.system_tools.contracts import ConfirmationGate, make_result
 from backend.system_tools.routines import load_routines
+from backend.system_tools.watch import ScreenWatch
+from backend.system_tools.window_picture import Window
 
 HERE = Path(__file__).parent
 EVALUATION = yaml.safe_load((HERE / "eval_commands.yaml").read_text(encoding="utf-8"))
@@ -51,6 +53,7 @@ class _Jarvis:
             confirmation_gate=self.gate,
             routines=load_routines(HERE.parent / "data" / "routines.example.json", ["jarvis"]),
         )
+        self.router.watch = ScreenWatch(lambda *_a: None, pictures_left=lambda: 1)  # type: ignore[arg-type, return-value]
         self.done: list[dict[str, Any]] = []
 
         def _record(tool: str, action: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -79,6 +82,7 @@ class _Jarvis:
         fakes["open_chrome"] = lambda _repo, action, what, *, profile, url="": _record(
             "chrome", action, {"what": what} | ({"profile": profile} if profile else {})
         )
+        fakes["active_window"] = lambda: Window(1, 1, "A made-up page", "Chrome")
         fakes["read_clipboard"] = lambda: "made-up text"
         for name, fake in fakes.items():
             monkeypatch.setattr(fast_path, name, fake)
@@ -119,7 +123,7 @@ class _Jarvis:
         )
         if pending := self.gate.get_active():
             assert self.done == [], "A destructive action ran before the user said yes"
-            names = {"app_name": "app", "area": "area"}
+            names = {"app_name": "app", "area": "area", "what": "what"}
             args = {names[key]: pending.kwargs[key] for key in names if key in pending.kwargs}
             action = pending.risk_action or pending.action
             return {"tool": pending.tool_name, "action": action, "args": args, "asks": True}

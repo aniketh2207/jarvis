@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS cost_ledger (
     tts_chars INTEGER NOT NULL DEFAULT 0,
     web_request INTEGER NOT NULL DEFAULT 0,  -- 1 when the model could search the web
     web_searches INTEGER NOT NULL DEFAULT 0,
+    watch_request INTEGER NOT NULL DEFAULT 0,  -- 1 for a picture sent by Watch Mode
     cost_usd REAL NOT NULL DEFAULT 0.0,
     cost_inr REAL NOT NULL DEFAULT 0.0,
     fx_rate_inr REAL NOT NULL DEFAULT 92.39
@@ -108,7 +109,7 @@ def get_connection(db_path: Path | str) -> sqlite3.Connection:
 def _add_missing_columns(conn: sqlite3.Connection) -> None:
     """Bring a database made by an older version up to date without touching its rows."""
     existing = {row["name"] for row in conn.execute("PRAGMA table_info(cost_ledger)")}
-    for column in ("web_request", "web_searches"):
+    for column in ("web_request", "web_searches", "watch_request"):
         if column not in existing:
             conn.execute(f"ALTER TABLE cost_ledger ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
 

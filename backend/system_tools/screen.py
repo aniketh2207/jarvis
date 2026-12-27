@@ -165,11 +165,8 @@ def _find_area(user32: ctypes.WinDLL, area: ScreenArea) -> wt.RECT:
     return info.monitor if too_small else rect
 
 
-def _copy_pixels(user32: ctypes.WinDLL, rect: wt.RECT) -> np.ndarray:
-    """Copy part of the screen, shrunk to the size that is sent."""
+def load_gdi32() -> ctypes.WinDLL:
     gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
-    user32.GetDC.argtypes, user32.GetDC.restype = [wt.HWND], wt.HDC
-    user32.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
     gdi32.CreateCompatibleDC.argtypes, gdi32.CreateCompatibleDC.restype = [wt.HDC], wt.HDC
     gdi32.CreateCompatibleBitmap.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int]
     gdi32.CreateCompatibleBitmap.restype = wt.HBITMAP
@@ -184,7 +181,28 @@ def _copy_pixels(user32: ctypes.WinDLL, rect: wt.RECT) -> np.ndarray:
     gdi32.GetDIBits.argtypes = [
         wt.HDC, wt.HBITMAP, wt.UINT, wt.UINT, ctypes.c_void_p, ctypes.c_void_p, wt.UINT
     ]
+    return gdi32
 
+
+def read_bitmap(
+    gdi32: ctypes.WinDLL, memory: int, bitmap: int, width: int, height: int
+) -> np.ndarray:
+    """Return a bitmap's (height, width, 3) pixels; it must not be selected into `memory`."""
+    # Top-down rows of blue, green, red, unused
+    header = struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
+    pixels = np.empty((height, width, 4), dtype=np.uint8)
+    if not gdi32.GetDIBits(
+        memory, bitmap, 0, height, pixels.ctypes.data, ctypes.create_string_buffer(header, 44), 0
+    ):
+        raise OSError("Windows did not return the picture.")
+    return pixels[:, :, 2::-1].copy()
+
+
+def _copy_pixels(user32: ctypes.WinDLL, rect: wt.RECT) -> np.ndarray:
+    """Copy part of the screen, shrunk to the size that is sent."""
+    gdi32 = load_gdi32()
+    user32.GetDC.argtypes, user32.GetDC.restype = [wt.HWND], wt.HDC
+    user32.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
     source_width, source_height = rect.right - rect.left, rect.bottom - rect.top
     width, height = scaled_size(source_width, source_height)
     screen = user32.GetDC(None)
@@ -200,14 +218,7 @@ def _copy_pixels(user32: ctypes.WinDLL, rect: wt.RECT) -> np.ndarray:
         if not copied:
             raise ctypes.WinError(ctypes.get_last_error())
         gdi32.SelectObject(memory, previous)
-        # Top-down rows of blue, green, red, unused
-        header = struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
-        pixels = np.empty((height, width, 4), dtype=np.uint8)
-        if not gdi32.GetDIBits(
-            memory, bitmap, 0, height, pixels.ctypes.data, ctypes.create_string_buffer(header, 44), 0
-        ):
-            raise OSError("Windows did not return the picture.")
-        return pixels[:, :, 2::-1].copy()
+        return read_bitmap(gdi32, memory, bitmap, width, height)
     finally:
         gdi32.SelectObject(memory, previous)
         gdi32.DeleteObject(bitmap)

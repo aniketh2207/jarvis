@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from backend.router import fast_path
-from backend.system_tools import apps, media_focus, workspace
+from backend.system_tools import apps, media_focus, watch, workspace
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -34,8 +34,10 @@ def block_real_desktop_actions(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(apps, "_send_wm_close_to_pids", _blocked)
     monkeypatch.setattr(apps, "launch_win32_no_focus", _blocked)
     monkeypatch.setattr(workspace, "launch_win32_no_focus", _blocked)
-    for name in ("capture_png", "read_clipboard", "write_clipboard"):
+    for name in ("capture_png", "read_clipboard", "write_clipboard", "active_window"):
         monkeypatch.setattr(fast_path, name, _blocked)
+    for name in ("check_window", "window_pixels"):
+        monkeypatch.setattr(watch, name, _blocked)
     monkeypatch.setattr(media_focus, "_send_virtual_key", _blocked)
 
 

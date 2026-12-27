@@ -76,18 +76,6 @@ _COPY = re.compile(
     rf"(?P<clipboard>{_TO_CLIPBOARD})?(?: for me)?"
 )
 
-_WATCH = re.compile(
-    r"(?:(?:start|keep|continuously|constantly) )*(?:watch|watching|monitor|monitoring) "
-    rf"(?:over )?{_SCREEN}(?: .*)?|(?:keep|have) an eye on {_SCREEN}(?: .*)?|"
-    r"(?:(?:start|run|turn on|switch on|enable) )?(?:the )?(?:screen )?watch mode"
-)
-
-
-def asks_to_watch_screen(normalized: str) -> bool:
-    """Return True for "watch my screen", which would need more than one picture."""
-    return _WATCH.fullmatch(normalized) is not None
-
-
 def parse_screen_question(normalized: str) -> ScreenArea | None:
     """Return which part of the screen a question is about, or None if it is not about it."""
     if _DISPLAY.search(normalized):

@@ -166,9 +166,9 @@ def test_a_timer_goes_before_an_alert_and_still_repeats(
     assert repo.list_timers()[0]["next_announce_at"] is not None  # The alert did not answer it
 
 
-def test_off_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_on_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("SPOKEN_ALERTS", "QUIET_HOURS"):
         monkeypatch.delenv(name, raising=False)
     settings = load_settings(env_path=tmp_path / "none.env")
-    assert settings.spoken_alerts is False
+    assert settings.spoken_alerts is True
     assert settings.quiet_hours == (clock_time(22, 0), clock_time(7, 0))

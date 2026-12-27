@@ -188,6 +188,7 @@ class HudEventBroadcaster:
         self._extras_provider: Callable[[], dict[str, Any]] | None = None
         self._last_audio_emit: float = 0.0
         self._private_use: str = ""
+        self._watching = False
         self.manual_trigger_event = threading.Event()
         self.stop_event = threading.Event()
 
@@ -247,7 +248,7 @@ class HudEventBroadcaster:
                 "type": "state",
                 "state": self._current_state,
                 "detail": self._current_detail,
-                "private_use": self._private_use,
+                "private_use": self._shown_private_use(),
                 "timestamp": _utc_now_iso(),
             }
 
@@ -291,11 +292,22 @@ class HudEventBroadcaster:
         self._dispatch(payload)
         return payload
 
+    def _shown_private_use(self) -> str:
+        return self._private_use or ("watch" if self._watching else "")
+
     def emit_private_use(self, what: str) -> None:
         """Show that the screen or clipboard is being used; an empty string hides it again."""
         with self._state_lock:
             self._private_use = what
-        self._dispatch({"type": "private_use", "what": what})
+            shown = self._shown_private_use()
+        self._dispatch({"type": "private_use", "what": shown})
+
+    def emit_watching(self, watching: bool) -> None:
+        """Keep the sign on for as long as Watch Mode runs, whatever else comes and goes."""
+        with self._state_lock:
+            self._watching = watching
+            shown = self._shown_private_use()
+        self._dispatch({"type": "private_use", "what": shown})
 
     def end_private_use(self) -> None:
         with self._state_lock:
