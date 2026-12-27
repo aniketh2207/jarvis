@@ -26,12 +26,17 @@ from backend.router.location_commands import LocationCommand, parse_location_com
 from backend.router.note_commands import parse_note_command
 from backend.router.normalizer import is_compound_command, normalize_transcript
 from backend.router.screen_questions import (
-    asks_to_watch_screen,
     is_screen_follow_up,
     parse_screen_copy,
     parse_screen_question,
 )
 from backend.router.timer_commands import parse_several_timers, parse_timer_command
+from backend.router.watch_commands import (
+    WatchCommand,
+    answer_watch_question,
+    parse_watch_control,
+    parse_watch_start,
+)
 from backend.router.web_questions import asks_about_here, needs_web
 from backend.system_tools.apps import manage_app, resolve_app_spec
 from backend.system_tools.brightness import control_brightness
@@ -62,7 +67,7 @@ from backend.system_tools.notes import (
     run_note_command,
 )
 from backend.system_tools.performance import get_performance_status
-from backend.system_tools.questions import Question, take_question
+from backend.system_tools.questions import Question, ask, take_question
 from backend.system_tools.risk import ToolRunner
 from backend.system_tools.routines import (
     Routine,
@@ -74,11 +79,18 @@ from backend.system_tools.routines import (
 from backend.system_tools.screen import KeptPicture, PictureMemory, ScreenArea, capture_png
 from backend.system_tools.timers import TimerCommand, run_timer_command, set_several
 from backend.system_tools.volume import control_volume
+from backend.system_tools.watch import WATCH_MINUTES, ScreenWatch
+from backend.system_tools.window_picture import active_window
 from backend.system_tools.workspace import open_workspace
 
 CONFIRMATION_TIMEOUT_S = 8.0
 _PRIVATE_ACTIONS = frozenset({"chrome_search"})  # The model must not see these words later
 QUESTION_TTL_S = 30.0
+_QUESTION_TOOLS = {
+    "which_timer": "timers", "timer_length": "timers",
+    "note_text": "notes", "which_todo": "notes",
+    "watch_for": "watch",
+}
 WEB_FOLLOW_UP_S = 45.0
 CLIPBOARD_SPOKEN_CHARS = 600  # About 40 seconds of speech
 CLIPBOARD_SENT_CHARS = 8000
@@ -105,6 +117,8 @@ _CONFIRM_WORDS = frozenset({
     "go ahead",
     "close it",
 })
+
+_YES_AND = re.compile(r"^(?:yes|yeah|yep|sure) (?=(?:yes|do it|go ahead)$)")  # "Yes, go ahead"
 
 _CONFIRM_DELETE_WORDS = frozenset({"delete it", "delete them", "remove it", "remove them"})
 
@@ -214,6 +228,7 @@ class FastPathRouter:
         self.screen_questions = screen_questions
         self._may_look_at_screen = False  # Asked once each time Jarvis is started
         self._picture = PictureMemory()
+        self.watch: ScreenWatch | None = None  # Set once there is a model to look for things
         self._screen_is_topic = False  # Set when a question is about the picture ...
         self._screen_was_topic = False  # ... and this says the one before was
         self._private: PrivateContext | None = None
@@ -420,9 +435,8 @@ class FastPathRouter:
         question: str,
         *,
         to_copy: bool = False,
-        instead_of_watching: bool = False,
     ) -> tuple[str, dict[str, Any]]:
-        """Take a picture for the model, asking first the first time or when watching was meant."""
+        """Take a picture for the model, asking first the first time."""
         if not self.screen_questions:
             message = "Looking at the screen is switched off, sir."
             return ("screen", make_result("unsupported", "screen_capture", message))
@@ -433,13 +447,8 @@ class FastPathRouter:
                 "copy" if to_copy else "capture",
                 lambda: self._capture_screen(area, question, to_copy=to_copy),
                 pending_kwargs={"area": area, "question": question, "to_copy": to_copy},
-                prompt=(
-                    "I can't keep watching yet, sir. I can take one look, which sends a picture "
-                    "of your screen to Google. Shall I?"
-                    if instead_of_watching
-                    else "That sends a picture of your screen to Google, sir. Go ahead?"
-                ),
-                always_ask=instead_of_watching or not self._may_look_at_screen,
+                prompt="That sends a picture of your screen to Google, sir. Go ahead?",
+                always_ask=not self._may_look_at_screen,
             ),
         )
 
@@ -484,8 +493,8 @@ class FastPathRouter:
 
     def _match_screen(self, normalized: str, request: str) -> tuple[str, dict[str, Any]] | None:
         """Handle a question about the screen, a follow-up about its picture, or "copy that"."""
-        if asks_to_watch_screen(normalized):
-            return self._look_at_screen("screen", "What is on my screen?", instead_of_watching=True)
+        if command := parse_watch_start(request):
+            return ("watch", self._start_watching(command))
         kept = self._picture.get() if self.screen_questions else None
         is_topic = self._screen_was_topic and kept is not None
         copy = parse_screen_copy(normalized, is_topic=is_topic)
@@ -502,6 +511,53 @@ class FastPathRouter:
         if area := parse_screen_question(normalized):
             return self._look_at_screen(area, request)
         return None
+
+    def _start_watching(self, command: WatchCommand) -> dict[str, Any]:
+        """Ask for permission to watch the window in front, which is needed every time."""
+        watch = self.watch
+        if watch is None or not self.screen_questions:
+            message = "Looking at the screen is switched off, sir."
+            return make_result("unsupported", "watch_start", message)
+        if not command.what:
+            question = Question("watch_for", command)
+            return ask("watch_start", "What should I look for, sir?", question)
+        if watch.pictures_left() <= 0:
+            message = "Today's limit for watching is used up, sir."
+            return make_result("unsupported", "watch_start", message)
+        try:
+            window = active_window()
+        except OSError:
+            window = None
+        if window is None:
+            message = "Click the window you want me to watch first, sir, then ask again."
+            return make_result("error", "watch_start", message)
+        name = f"this {window.app} window" if window.app else "this window"
+        return self.runner.run(
+            "watch",
+            "start",
+            lambda: make_result("error", "watch_start", "That needs your permission, sir."),
+            pending_kwargs={"window": window, "what": command.what, "request": command.request},
+            prompt=(
+                f"I'll watch {name} for '{command.what}', and send pictures of it to Google when "
+                "it changes. Go ahead?"
+            ),
+            always_ask=True,
+        )
+
+    def _control_watch(self, command: WatchCommand) -> tuple[str, dict[str, Any]]:
+        def _run() -> dict[str, Any]:
+            watch = self.watch
+            if command.action == "stop":
+                stopped = watch is not None and watch.stop()
+                message = "I've stopped watching, sir." if stopped else "I wasn't watching, sir."
+            else:
+                message = (watch and watch.describe()) or "I'm not watching anything, sir."
+            # It ended by itself while the user was talking, and nobody has said so yet
+            if watch is not None and not watch.is_running and (result := watch.take_result()):
+                message = f"{message} {result}" if message.startswith("I've") else result
+            return make_result("ok", f"watch_{command.action}", message)
+
+        return ("watch", self.runner.run("watch", command.action, _run))
 
     def _reuse_picture(
         self, kept: KeptPicture, request: str, *, to_copy: bool
@@ -640,6 +696,13 @@ class FastPathRouter:
         if pending.tool_name == "screen":
             self._may_look_at_screen = True
             return self._capture_screen(**pending.kwargs)
+        if pending.tool_name == "watch" and self.watch is not None:
+            self.watch.start(**pending.kwargs)
+            message = (
+                f"Watching, sir, for up to {WATCH_MINUTES} minutes. "
+                "Say 'stop watch mode' to end it."
+            )
+            return make_result("ok", "watch_start", message)
         if pending.tool_name == "notes":
             return delete_notes(self.repository, pending.kwargs["ids"], self._note_memory)
         return make_result(
@@ -668,7 +731,7 @@ class FastPathRouter:
         t0 = time.perf_counter()
 
         # 1. Explicit yes word (narrow allowlist; "close it" only applies to app_close)
-        is_confirm = normalized in _CONFIRM_WORDS and (
+        is_confirm = _YES_AND.sub("", normalized) in _CONFIRM_WORDS and (
             normalized != "close it" or pending.action == "app_close"
         )
         is_confirm = is_confirm or self._is_yes_to_delete(normalized)
@@ -872,7 +935,7 @@ class FastPathRouter:
     @staticmethod
     def _reply(asked: _OpenQuestion, result: dict[str, Any]) -> FastPathMatch:
         return FastPathMatch(
-            tool_name="notes" if asked.private else "timers",
+            tool_name=_QUESTION_TOOLS[asked.question.kind],
             result=result,
             latency_ms=0.0,
             private=asked.private,
@@ -933,12 +996,15 @@ class FastPathRouter:
         # Order: a clear answer, then a new command, then ask once more
         self._open_question = None
         match = self._answer(asked, normalized)
-        wants_text = asked.question.kind == "note_text"
+        wants_text = asked.question.kind in ("note_text", "watch_for")
         if match is None:
             match = self._route_command(raw_transcript, normalized, exact=wants_text)
             if self._private is not None:
                 return None
-        if match is None and wants_text:
+        if match is None and asked.question.kind == "watch_for":
+            result = self._start_watching(answer_watch_question(raw_transcript))
+            match = FastPathMatch("watch", self._shorten_confirmation_prompt(result), 0.0)
+        elif match is None and wants_text:
             said = raw_transcript.strip(" .,")
             changing = asked.question.command.action in ("edit", "append")
             command = replace(asked.question.command, **{"new_text" if changing else "text": said})
@@ -1036,6 +1102,9 @@ class FastPathRouter:
 
     def _match_with_and(self, text: str) -> tuple[str, dict[str, Any]] | None:
         """Match timers ("1 hour and 30 minutes"), routine names and "battery and ram" checks."""
+        is_watching = self.watch is not None and self.watch.is_running
+        if control := parse_watch_control(text, is_watching=is_watching):
+            return self._control_watch(control)
         if routine_result := self._match_routine(text):
             return ("routine", routine_result)
         if command := parse_timer_command(text):

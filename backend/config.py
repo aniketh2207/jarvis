@@ -135,6 +135,7 @@ class Settings:
     web_answers: bool = True
     web_daily_cap: int = 20
     screen_questions: bool = True
+    watch_daily_pictures: int = 60
     spoken_alerts: bool = True
     quiet_hours: QuietHours | None = None
 
@@ -234,6 +235,10 @@ def load_settings(env_path: Path | None = None) -> Settings:
     if web_daily_cap < 0:
         raise ValueError("WEB_DAILY_CAP cannot be negative")
 
+    watch_daily_pictures = int(os.getenv("WATCH_DAILY_PICTURES", "60"))
+    if watch_daily_pictures < 0:
+        raise ValueError("WATCH_DAILY_PICTURES cannot be negative")
+
     return Settings(
         project_root=PROJECT_ROOT,
         db_path=db_path,
@@ -270,6 +275,7 @@ def load_settings(env_path: Path | None = None) -> Settings:
         web_answers=_parse_bool("WEB_ANSWERS", default="true"),
         web_daily_cap=web_daily_cap,
         screen_questions=_parse_bool("SCREEN_QUESTIONS", default="true"),
+        watch_daily_pictures=watch_daily_pictures,
         spoken_alerts=_parse_bool("SPOKEN_ALERTS", default="true"),
         quiet_hours=parse_quiet_hours(os.getenv("QUIET_HOURS", "22:00-07:00")),
     )

@@ -45,6 +45,7 @@ from backend.system_tools.media_hush import MediaHush  # noqa: E402
 from backend.system_tools.notes import export_notes  # noqa: E402
 from backend.system_tools.routines import load_routines  # noqa: E402
 from backend.system_tools.timers import DueTimerPoller, take_due_announcement  # noqa: E402
+from backend.system_tools.watch import ScreenWatch  # noqa: E402
 
 
 def print_cost_report(repo: JarvisRepository, settings: Settings) -> None:
@@ -937,7 +938,7 @@ def announce_due_timers(
 def announce(
     text: str,
     *,
-    kind: Literal["timer", "alert"],
+    kind: Literal["timer", "alert", "watch"],
     repo: JarvisRepository,
     tts: ChirpTTS,
     mic_stream: SingleAudioStream,
@@ -945,7 +946,7 @@ def announce(
     barge_in_factory: Any = None,
 ) -> bool:
     """Chime and say something the user did not just ask for. Returns True if interrupted."""
-    tool_name = f"{kind}s"
+    tool_name = "watch" if kind == "watch" else f"{kind}s"
     title = kind.capitalize()
     _emit_state(hud, "speaking", text)
     mic_stream.mute_input()
@@ -1103,11 +1104,13 @@ def run_voice_loop(
     manual_trigger = hud.manual_trigger_event if hud is not None else None
     due_timers = DueTimerPoller(repo)
     alerts = AlertMonitor(settings.quiet_hours) if settings.spoken_alerts else None
+    watch = fast_path.watch if fast_path is not None else None
 
     def _stop_waiting() -> bool:
         return (
             (stop_fn is not None and stop_fn())
             or due_timers.poll()
+            or (watch is not None and watch.poll())
             or (alerts is not None and alerts.poll())
         )
 
@@ -1212,13 +1215,22 @@ def run_voice_loop(
                     _handle_turn_error(exc, label="wake-wait")
                     continue
                 timer_alert = not detected and due_timers.triggered
-                pc_alert = (
-                    alerts is not None and not detected and not timer_alert and alerts.poll()
+                watch_message = (
+                    watch.take() if watch is not None and not detected and not timer_alert else None
                 )
-                if not detected and (
-                    not (timer_alert or pc_alert) or (stop_fn is not None and stop_fn())
-                ):
+                pc_alert = (
+                    alerts is not None
+                    and not detected
+                    and not timer_alert
+                    and watch_message is None
+                    and alerts.poll()
+                )
+                if not detected and stop_fn is not None and stop_fn():
                     break
+                if not (detected or timer_alert or watch_message or pc_alert):
+                    if watch is None:
+                        break
+                    continue  # What it had to say stopped being true just now
                 if media_hush is not None:  # Until standby, including replies and follow-ups
                     media_hush.hush()
                 if detected:
@@ -1240,10 +1252,10 @@ def run_voice_loop(
                         if interrupted is None:
                             continue
                         was_interrupted = interrupted
-                    elif pc_alert and alerts is not None:
+                    elif watch_message or (pc_alert and alerts is not None):
                         was_interrupted = announce(
-                            alerts.take(),
-                            kind="alert",
+                            watch_message or alerts.take(),
+                            kind="watch" if watch_message else "alert",
                             repo=repo,
                             tts=tts,
                             mic_stream=mic_stream,
@@ -1479,6 +1491,8 @@ def run_voice_loop(
                 fast_path.cancel_pending(reason="shutdown")
             wake_session.close()
     finally:
+        if watch is not None:
+            watch.stop()
         if media_hush is not None:
             media_hush.release()
         mic_stream.stop()
@@ -1505,6 +1519,8 @@ def run_daemon(
 
     hud = HudEventBroadcaster()
     fast_path.on_private_use = hud.emit_private_use
+    if fast_path.watch is not None:
+        fast_path.watch.on_change = hud.emit_watching
     # The project may come from the gcloud login, which only the AI client looks up
     settings = replace(settings, google_cloud_project=brain.project_id)
     app = create_daemon_app(broadcaster=hud, repository=repo, settings=settings)
@@ -1745,6 +1761,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
+    fast_path.watch = ScreenWatch(
+        brain.look_for,
+        pictures_left=lambda: settings.watch_daily_pictures - repo.count_watch_pictures_today(),
+    )
     media_hush: MediaHush | None = None
     if settings.quiet_media and sys.platform == "win32":
         media_hush = MediaHush(settings.db_path.parent / "muted_apps.json")

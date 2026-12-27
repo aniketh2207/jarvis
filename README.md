@@ -60,6 +60,7 @@ Key settings:
 - `NOTES_RETENTION_DAYS`: delete notes and finished to-dos after this many days (default `0`, keep them; open to-dos always stay).
 - `WEB_ANSWERS`: look up news, weather, prices and similar questions with Google Search (default `true`). 5,000 searches a month are free, then $14 per 1,000. `WEB_DAILY_CAP` limits web questions per day (default `20`).
 - `SCREEN_QUESTIONS`: allow "what's on my screen" (default `true`; Jarvis still asks the first time after each start).
+- `WATCH_DAILY_PICTURES`: most pictures Watch Mode may send per day (default `60`, about ₹0.05 each). They do not count toward `VERTEX_DAILY_CAP`.
 - `SPOKEN_ALERTS`: say when the battery is under 15% and unplugged or the Windows drive has under 10 GB free (default `true`), at most once an hour each and never in `QUIET_HOURS` (default `22:00-07:00`). Timers always ring.
 - `HUD_WS_HOST` / `HUD_WS_PORT`: loopback-only WebSocket bind address (default `127.0.0.1:8765`; non-loopback hosts are rejected).
 
@@ -128,7 +129,8 @@ The HUD window intentionally uses `focus: false` and `WS_EX_NOACTIVATE` so it ne
 - **Notes & to-dos:** "note that the wifi code changed", "add buy milk to my to-do list", "what are my to-dos", "mark buy milk done" (also finds notes), "what are my notes", "read my last note", "export my notes", "summarize my notes", "delete the bank note" (asks first), "remove those two notes", "change 3 pm to 4 pm in the bank note", "add bring cash to my last note", "undo that" (for 5 minutes)
 - **Web answers (when switched on):** "my location is Hyderabad", "what's the weather", "what's the weather in Pune", "what's the latest news", "look up ..."
 - **Chrome:** "open YouTube in my work profile", "open Gmail", "search Chrome for flights", "search YouTube for lofi", "open a new tab", "use my work profile by default", "what are my profiles" (run the setup below first)
-- **Screen:** "what's on my screen", "explain this error", then for two minutes "what does the second line mean?" or "how do I fix it?"; "copy that error" (the text is read from a picture, so check it). "This error" always takes a new picture ("watch my screen" offers one look; watching is not built yet)
+- **Screen:** "what's on my screen", "explain this error", then for two minutes "what does the second line mean?" or "how do I fix it?"; "copy that error" (the text is read from a picture, so check it). "This error" always takes a new picture
+- **Watch Mode:** click a window, then "watch my screen and tell me when the download finishes", "are you still watching?", "stop watch mode". It asks every time, tells you once and stops, at the latest after 30 minutes. Leave at least a strip of the window showing: browsers stop drawing when they are fully covered, also by a full-screen video. If you switch tabs, it pauses until you are back
 - **Clipboard:** "read my clipboard", "summarize my clipboard", "rewrite my clipboard more formally", "restore my clipboard"
 - **Routines:** "run study mode", "start my study routine", "switch off study mode" (puts volume and brightness back), "what routines do I have"
 - **Status:** "system status", "cpu usage", "check battery and ram usage"
@@ -146,6 +148,7 @@ The HUD window intentionally uses `focus: false` and `WS_EX_NOACTIVATE` so it ne
 - Only the web addresses listed in `backend/system_tools/chrome.py` can be opened. Setting up Chrome reads its profile names, not email addresses, and saves only your nicknames and the folder names in the local database. Chrome search words are left out of the command history.
 - Notes and to-dos stay in the local database and out of the command history. The AI model sees them only when you say "summarize my notes". Reading them aloud sends those words to Google Cloud Text-to-Speech.
 - "What's on my screen?" sends one picture to the AI model, only when you ask. It stays in memory for two minutes for follow-up questions, which send it again, and is dropped sooner if you ask with the PC locked. It is never saved, and a red label under the HUD shows whenever it is sent.
+- Watch Mode sends pictures of the one window you were in when you asked, at most every 30 seconds and only when it changed. Nothing is sent while another tab is showing or the PC is locked. The pictures are never saved, and the red label stays on the whole time.
 - The clipboard is read only when you ask. Text that looks like a password, key or card number is refused, but a simple password can be missed.
 - Tool calls are logged to the `tool_audit` table (tool, action, risk, confirmed, status) with no transcript text.
 - Old transcript text is redacted after `TRANSCRIPT_RETENTION_DAYS` without deleting rows needed for cost accounting.

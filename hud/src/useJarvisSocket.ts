@@ -9,7 +9,7 @@ import { OrbState } from "./components/JarvisCore";
 import { TimerItem } from "./components/TimerPill";
 
 /** What Jarvis is taking from this PC right now, or "" for nothing. */
-type PrivateUse = "" | "screen" | "clipboard";
+type PrivateUse = "" | "screen" | "watch" | "clipboard";
 
 export interface Reply {
   status: "ok" | "error" | "unsupported" | "needs_confirmation";
@@ -45,6 +45,7 @@ export const RECENT_URL = WS_URL.replace(/^ws/, "http").replace(/\/ws$/, "/recen
 
 const PRIVATE_USE_LABELS: Record<Exclude<PrivateUse, "">, string> = {
   screen: "Screen > cloud",
+  watch: "Watching > cloud",
   clipboard: "Clipboard > cloud",
 };
 
