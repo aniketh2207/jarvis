@@ -132,10 +132,10 @@ class Settings:
     echo_cancel: bool = True
     notes_export_dir: Path | None = None
     notes_retention_days: int = 0
-    web_answers: bool = False
+    web_answers: bool = True
     web_daily_cap: int = 20
     screen_questions: bool = True
-    spoken_alerts: bool = False
+    spoken_alerts: bool = True
     quiet_hours: QuietHours | None = None
 
 
@@ -267,9 +267,9 @@ def load_settings(env_path: Path | None = None) -> Settings:
         echo_cancel=_parse_bool("ECHO_CANCEL", default="true"),
         notes_export_dir=notes_export_dir,
         notes_retention_days=notes_retention_days,
-        web_answers=_parse_bool("WEB_ANSWERS", default="false"),
+        web_answers=_parse_bool("WEB_ANSWERS", default="true"),
         web_daily_cap=web_daily_cap,
         screen_questions=_parse_bool("SCREEN_QUESTIONS", default="true"),
-        spoken_alerts=_parse_bool("SPOKEN_ALERTS", default="false"),
+        spoken_alerts=_parse_bool("SPOKEN_ALERTS", default="true"),
         quiet_hours=parse_quiet_hours(os.getenv("QUIET_HOURS", "22:00-07:00")),
     )

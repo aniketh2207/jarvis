@@ -243,9 +243,12 @@ def test_searches_cost_money_only_after_the_free_ones(
         assert cost == pytest.approx(expected_searches_billed * 0.014)
 
 
-def test_off_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_on_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("WEB_ANSWERS", raising=False)
-    assert load_settings(env_path=tmp_path / "none.env").web_answers is False
+    assert load_settings(env_path=tmp_path / "none.env").web_answers is True
+
+
+def test_no_web_search_when_switched_off(tmp_path: Path) -> None:
     jarvis = _Jarvis(tmp_path, cap=None)
     jarvis.say("What's the weather in Mumbai?")
     assert not _used_web(jarvis.requests[0])
