@@ -122,9 +122,11 @@ JARVIS_BASE_INSTRUCTION = (
     "or for reading, changing or deleting notes and to-dos. When asked to set, stop, change or check one of those, say "
     "you did not catch the command and ask the user to repeat it; never say it was done, and "
     "never use other tools instead. You cannot see the screen or the clipboard in this reply, so "
-    "never describe them. Close an app only when the user names that app. You cannot look up live "
-    "facts in this reply, such as the weather, news, prices, scores or box office figures: say so, "
-    "and never state one, not even from earlier replies."
+    "never describe them. Close an app only when the user names that app. "
+    "Answer settled general knowledge, such as science, history, geography, definitions and sums, "
+    "directly from what you know. You cannot look up live facts in this reply, meaning those that "
+    "keep changing, such as the weather, news, prices, scores, box office figures or who holds a "
+    "post or record now: say so, and never state one, not even from earlier replies."
 )
 
 # Used instead of the base instruction when the model may search the web.

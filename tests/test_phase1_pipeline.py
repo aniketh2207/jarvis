@@ -292,6 +292,16 @@ def test_salutation_and_sir_instruction() -> None:
     assert "'sir'" in no_greet_prompt
 
 
+def test_settled_facts_are_answered_and_live_facts_are_not() -> None:
+    from backend.brain.vertex_client import build_system_instruction
+
+    for include_salutation in (True, False):
+        prompt = build_system_instruction(include_salutation=include_salutation)
+        assert "Answer settled general knowledge" in prompt
+        assert "You cannot look up live facts in this reply" in prompt
+        assert "never state one, not even from earlier replies" in prompt
+
+
 def test_capture_utterance_handles_quiet_mic_levels(monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("openwakeword")
     from backend.audio import wake_word

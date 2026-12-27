@@ -91,6 +91,8 @@ P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10. Do P1 before adding more tools.
 
 **Follow-up:** On 2026-12-25, after a voice test. The saved place is also used for "so, what is the weather currently?" and "the weather to my location", which had been answered for another city. "Watch my screen" says watching is not possible yet and offers one look, asking every time. The HUD showed AI, web and screen as off when the project comes from the gcloud login. Not verified: by voice, and on the HUD.
 
+**Follow-up:** On 2026-12-27. "Never state live facts" also made Jarvis refuse settled ones, such as how far away the Moon is. The base instruction now says to answer settled general knowledge and refuse only facts that keep changing. Checked with 19 real requests: all 9 settled questions were answered correctly and 7 of 8 changing ones were refused; the men's 100 m world record was still answered from memory. Not verified: by voice.
+
 ## P12. Edit, delete and undo notes
 > Delete notes and to-dos by words, number or "those two", always after a yes. Edit them, add to them, and undo the last change. All local.
 
