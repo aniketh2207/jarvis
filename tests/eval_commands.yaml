@@ -20,6 +20,7 @@ minimum_accuracy:
   no_action: 1.0
   screen: 1.0
   clipboard: 1.0
+  chrome: 1.0
   model: 1.0
 
 cases:
@@ -152,9 +153,20 @@ cases:
     - {say: "Rewrite my clipboard more formally.", route: model}
     - {say: "Restore my clipboard", route: local}
 
+  chrome:
+    - {say: "Open Spotify", tool: chrome, action: open_site, args: {what: Spotify}}
+    - {say: "Open YouTube in my work profile.", tool: chrome, action: open_site, args: {what: YouTube, profile: work}}
+    - {say: "Can you open Gmail in Chrome?", tool: chrome, action: open_site, args: {what: Gmail}}
+    - {say: "Open Chrome in my personal profile", tool: chrome, action: open, args: {what: Chrome, profile: personal}}
+    - {say: "Search Chrome for flights to Goa", tool: chrome, action: search, args: {what: your Google search}}
+    - {say: "Open a new tab.", tool: chrome, action: new_tab, args: {what: a new tab}}
+    - {say: "What's my default profile?", route: local}
+    - {say: "Search my notes", route: model}
+
   model:
     - {say: "What's the capital of France?", route: model}
-    - {say: "Open Spotify", route: model}
+    - {say: "Open Photoshop", route: model}
+    - {say: "Open YouTube and set the volume to 30", route: model}
     - {say: "My location is wrong", route: model}
     - {say: "Set volume to 30 and open Chrome", route: model}
     - {say: "Pause the timer discussion for a moment", route: model}

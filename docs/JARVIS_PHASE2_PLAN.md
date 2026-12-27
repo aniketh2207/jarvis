@@ -106,6 +106,11 @@ P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10. Do P1 before adding more tools.
 
 **Result:**
 
+## P15. Chrome with profiles
+> Open Chrome, well-known sites, searches and new tabs in the Chrome profile I name, or in a default one I can change by voice. No clicking, typing or reading pages.
+
+**Result:** Done on 2026-12-25 (`backend/system_tools/chrome.py`, `backend/router/chrome_commands.py`). `--setup-chrome` asks in the terminal for a nickname for each profile and for the default; it reads the profile names from Chrome's own list, not the email addresses, and saves only nicknames and folder names in the local database. "Open Chrome" then uses the default everywhere, also in routines. Sites come from a fixed list, search words are encoded into a fixed address, and Chrome is started without a shell. A profile folder that no longer exists is refused, because Chrome would create a new profile. Search words are left out of the history. "Search the web for ..." is still answered aloud. "Close Chrome" closes every profile, after asking. Not verified: by voice, and with the user's real profiles.
+
 ---
 
 ## Real-device checks

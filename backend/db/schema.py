@@ -69,6 +69,11 @@ CREATE TABLE IF NOT EXISTS notes (
     done_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS chrome_profiles (
+    nickname TEXT PRIMARY KEY,
+    folder TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS preferences (
     name TEXT PRIMARY KEY,
     value TEXT NOT NULL

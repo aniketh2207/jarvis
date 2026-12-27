@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
 from backend.router import fast_path
 from backend.system_tools import apps, media_focus, workspace
+
+
+@pytest.fixture(autouse=True, scope="session")
+def block_starting_programs() -> Iterator[None]:
+    """Stop every launcher where it reaches Windows, also in fixtures shared by several tests."""
+
+    def _blocked() -> Any:
+        raise AssertionError("Test tried to start a real program")
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(workspace, "_load_win32_launch_apis", _blocked)
+        yield
 
 
 @pytest.fixture(autouse=True)

@@ -38,6 +38,7 @@ from backend.router.fast_path import (  # noqa: E402
     format_confirmation_question,
 )
 from backend.system_tools.alerts import AlertMonitor  # noqa: E402
+from backend.system_tools.chrome_setup import set_up_chrome_profiles  # noqa: E402
 from backend.system_tools.contracts import ConfirmationGate, make_result  # noqa: E402
 from backend.system_tools.media_focus import set_media_hush  # noqa: E402
 from backend.system_tools.media_hush import MediaHush  # noqa: E402
@@ -100,6 +101,10 @@ def _emit_toast(
             latency_ms=latency_ms,
             duration_ms=4500,
         )
+
+
+# Actions whose words are kept out of the history, and what is stored instead
+_HIDDEN_WORDS = {"chrome_search": "[chrome search]"}
 
 
 def _is_timeout_error(exc: Exception) -> bool:
@@ -191,7 +196,8 @@ def _process_transcript(
                 err_msg = f"{fp_match.tool_name.capitalize()} command failed"
 
             interaction_id = repo.log_interaction(
-                raw_transcript="[note]" if fp_match.tool_name == "notes" else transcript,
+                raw_transcript=_HIDDEN_WORDS.get(res["action"])
+                or ("[note]" if fp_match.tool_name == "notes" else transcript),
                 route="local_fast_path",
                 tool_name=fp_match.tool_name,
                 status=status,
@@ -1080,7 +1086,8 @@ def run_voice_loop(
         device=settings.stt_device,
         compute_type=settings.stt_compute_type,
         initial_prompt=build_vocabulary_hint(
-            routine.name for routine in fast_path.routines.routines.values()
+            (routine.name for routine in fast_path.routines.routines.values()),
+            repo.list_chrome_profiles(),
         )
         if fast_path is not None
         else build_vocabulary_hint(),
@@ -1598,6 +1605,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print live microphone RMS and wake-word scores while listening",
     )
     parser.add_argument(
+        "--setup-chrome",
+        action="store_true",
+        help="Give your Chrome profiles spoken nicknames and choose the default, then exit",
+    )
+    parser.add_argument(
         "--list-workspaces",
         action="store_true",
         help="List registered allowlisted workspaces in SQLite and exit",
@@ -1662,6 +1674,9 @@ def main(argv: list[str] | None = None) -> int:
         for ws in repo.list_workspaces():
             print(f"  {ws['alias']}: {ws['path']} (bg={bool(ws['open_in_background'])})")
         return 0
+
+    if args.setup_chrome:
+        return set_up_chrome_profiles(repo)
 
     if args.list_devices:
         print_audio_devices()

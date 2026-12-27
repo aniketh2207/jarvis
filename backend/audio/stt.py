@@ -25,10 +25,13 @@ DEFAULT_WHISPER_INITIAL_PROMPT = (
 )
 
 
-def build_vocabulary_hint(routine_names: Iterable[str] = ()) -> str:
-    """Return the words Whisper should expect, including the user's routine names."""
+def build_vocabulary_hint(
+    routine_names: Iterable[str] = (), profile_names: Iterable[str] = ()
+) -> str:
+    """Return the words Whisper should expect, including names the user made up."""
     routines = "".join(f" Run {name}." for name in routine_names)
-    return DEFAULT_WHISPER_INITIAL_PROMPT + routines
+    profiles = "".join(f" Open YouTube in my {name} profile." for name in profile_names)
+    return DEFAULT_WHISPER_INITIAL_PROMPT + routines + profiles
 
 
 def _is_onnx_asr_model(model_name: str) -> bool:

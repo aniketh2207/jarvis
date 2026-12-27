@@ -781,7 +781,7 @@ def test_settings_opens_through_its_windows_link(monkeypatch: pytest.MonkeyPatch
     from backend.system_tools import apps
 
     launched: list[tuple[str, str]] = []
-    monkeypatch.setattr(apps, "_resolve_executable", lambda spec: spec.candidate_paths[0])
+    monkeypatch.setattr(apps, "resolve_executable", lambda spec: spec.candidate_paths[0])
     monkeypatch.setattr(
         apps, "launch_win32_no_focus", lambda exe, args, **_kw: launched.append((exe, args)) or 1
     )

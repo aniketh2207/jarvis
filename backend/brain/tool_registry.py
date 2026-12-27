@@ -12,6 +12,7 @@ from backend.db.repository import JarvisRepository
 
 from backend.system_tools.apps import ALLOWED_APPS, manage_app, resolve_app_spec
 from backend.system_tools.brightness import control_brightness
+from backend.system_tools.chrome import open_default_profile
 from backend.system_tools.contracts import ConfirmationGate, make_result
 from backend.system_tools.media_focus import control_media_focus
 from backend.system_tools.notes import NoteCommand, run_note_command
@@ -300,7 +301,8 @@ class ToolExecutor:
             return self.runner.run(
                 "apps",
                 op,
-                lambda: manage_app(op, app_name),
+                lambda: open_default_profile(op, spec.canonical, self.repository)
+                or manage_app(op, app_name),
                 target=spec.canonical,
                 pending_action=f"app_{op}",
                 pending_kwargs={"operation": op, "app_name": spec.canonical},

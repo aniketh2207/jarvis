@@ -19,6 +19,7 @@ from backend.brain.private_context import (
 )
 from backend.db.repository import JarvisRepository
 from backend.router.answers import NEVER_MIND, answer_question
+from backend.router.chrome_commands import ChromeCommand, closest_profile, parse_chrome_command
 from backend.router.clipboard_commands import ClipboardAction, parse_clipboard_command
 from backend.router.corrections import closest, correct_misheard
 from backend.router.location_commands import LocationCommand, parse_location_command
@@ -34,6 +35,15 @@ from backend.router.timer_commands import parse_several_timers, parse_timer_comm
 from backend.router.web_questions import asks_about_here, needs_web
 from backend.system_tools.apps import manage_app, resolve_app_spec
 from backend.system_tools.brightness import control_brightness
+from backend.system_tools.chrome import (
+    DEFAULT_PROFILE,
+    NEW_TAB_URL,
+    SITES,
+    default_profile,
+    open_chrome,
+    open_default_profile,
+    search_url,
+)
 from backend.system_tools.clipboard import (
     PrivateClipboardError,
     clipboard_version,
@@ -67,6 +77,7 @@ from backend.system_tools.volume import control_volume
 from backend.system_tools.workspace import open_workspace
 
 CONFIRMATION_TIMEOUT_S = 8.0
+_PRIVATE_ACTIONS = frozenset({"chrome_search"})  # The model must not see these words later
 QUESTION_TTL_S = 30.0
 WEB_FOLLOW_UP_S = 45.0
 CLIPBOARD_SPOKEN_CHARS = 600  # About 40 seconds of speech
@@ -336,12 +347,72 @@ class FastPathRouter:
             self.runner.run(
                 "apps",
                 operation,
-                lambda: manage_app(operation, app_name),
+                lambda: open_default_profile(operation, spec.canonical, self.repository)
+                or manage_app(operation, app_name),
                 target=spec.canonical,
                 pending_action=f"app_{operation}",
                 pending_kwargs={"operation": operation, "app_name": spec.canonical},
             ),
         )
+
+    def _chrome(self, command: ChromeCommand) -> tuple[str, dict[str, Any]]:
+        """Open something in Chrome, or read or change the default profile."""
+        nicknames = list(self.repository.list_chrome_profiles())
+        profile = default_profile(self.repository)
+        if command.profile is not None:
+            profile = closest_profile(command.profile, nicknames)
+            # A guess is fine for opening a window, but a saved default needs the exact name
+            if profile is None or (command.action == "set_default" and profile != command.profile):
+                return ("chrome", self._unknown_profile(command, nicknames))
+
+        def _run() -> dict[str, Any]:
+            if command.action == "set_default":
+                self.repository.set_preference(DEFAULT_PROFILE, profile)
+                message = f"I'll use your {profile} profile from now on, sir."
+            elif command.action == "forget_default":
+                self.repository.set_preference(DEFAULT_PROFILE, None)
+                message = "Forgotten, sir. Chrome will choose the profile."
+            elif command.action == "read_profiles":
+                message = self._describe_profiles(nicknames, profile)
+            elif command.action == "open_site":
+                url = SITES[str(command.site)][0]
+                return open_chrome(
+                    self.repository, "open_site", str(command.site), profile=profile, url=url
+                )
+            elif command.action == "search":
+                url, what = search_url(command.query, command.place), f"your {command.place} search"
+                return open_chrome(self.repository, "search", what, profile=profile, url=url)
+            elif command.action == "new_tab":
+                return open_chrome(
+                    self.repository, "new_tab", "a new tab", profile=profile, url=NEW_TAB_URL
+                )
+            else:
+                return open_chrome(self.repository, "open", "Chrome", profile=profile)
+            return make_result("ok", f"chrome_{command.action}", message)
+
+        if command.action == "close_profile":
+            message = "I can only close all of Chrome, sir. Say 'close Chrome' if you want that."
+            return ("chrome", make_result("unsupported", "chrome_close_profile", message))
+        if command.action == "open_site" and command.site is None:
+            message = "That site isn't on my list, sir. Say 'search Chrome for', and its name."
+            return ("chrome", make_result("unsupported", "chrome_open_site", message))
+        return ("chrome", self.runner.run("chrome", command.action, _run))
+
+    def _unknown_profile(self, command: ChromeCommand, nicknames: list[str]) -> dict[str, Any]:
+        if re.search(r"\b(?:incognito|private|guest)\b", str(command.profile)):
+            message = "I can't open incognito or guest windows yet, sir."
+        elif nicknames:
+            message = f"I don't know that profile, sir. I know {join_phrases(nicknames)}."
+        else:
+            message = "I don't know your Chrome profiles yet, sir. The setup command adds them."
+        return make_result("unsupported", f"chrome_{command.action}", message)
+
+    @staticmethod
+    def _describe_profiles(nicknames: list[str], default: str | None) -> str:
+        if not nicknames:
+            return "I don't know your Chrome profiles yet, sir. The setup command adds them."
+        usual = f"I use {default} unless you name another." if default else "None is the default."
+        return f"Your profiles are {join_phrases(nicknames)}, sir. {usual}"
 
     def _look_at_screen(
         self,
@@ -577,7 +648,9 @@ class FastPathRouter:
             f"Unsupported pending confirmation tool '{pending.tool_name}'.",
         )
 
-    def _handle_pending_confirmation(self, normalized: str) -> tuple[bool, FastPathMatch | None]:
+    def _handle_pending_confirmation(
+        self, normalized: str, raw_transcript: str
+    ) -> tuple[bool, FastPathMatch | None]:
         """Resolve a pending confirmation strictly on the immediately following reply.
 
         Returns `(handled, match)`. When `handled` is False and a pending confirmation
@@ -640,20 +713,23 @@ class FastPathRouter:
                 ),
             )
 
+        other_match = None
         if not is_compound_command(normalized):
             other_match = self._match_single_intent(normalized)
-            if other_match is not None:
-                self._drop_if_waiting(pending)
-                tool_name, result = other_match
-                result = self._shorten_confirmation_prompt(result)
-                return (
-                    True,
-                    FastPathMatch(
-                        tool_name=tool_name,
-                        result=result,
-                        latency_ms=(time.perf_counter() - t0) * 1000.0,
-                    ),
-                )
+        other_match = other_match or self._match_chrome(raw_transcript)
+        if other_match is not None:
+            self._drop_if_waiting(pending)
+            tool_name, result = other_match
+            result = self._shorten_confirmation_prompt(result)
+            return (
+                True,
+                FastPathMatch(
+                    tool_name=tool_name,
+                    result=result,
+                    latency_ms=(time.perf_counter() - t0) * 1000.0,
+                    private=result["action"] in _PRIVATE_ACTIONS,
+                ),
+            )
 
         # 4. Longer sentence (>= 3 words) cancels pending and is handled normally
         words = normalized.split()
@@ -904,7 +980,7 @@ class FastPathRouter:
             return note_match
 
         # Check active confirmation gate first (applies strictly to the direct reply)
-        handled, pending_res = self._handle_pending_confirmation(normalized)
+        handled, pending_res = self._handle_pending_confirmation(normalized, raw_transcript)
         if handled:
             return pending_res
 
@@ -912,6 +988,8 @@ class FastPathRouter:
         if match_result is None and not exact:
             if location := parse_location_command(raw_transcript):
                 match_result = ("location", self._location(location))
+            elif chrome := self._match_chrome(raw_transcript):
+                match_result = chrome
             elif action := parse_clipboard_command(normalized):
                 match_result = self._clipboard(action, raw_transcript)
             else:
@@ -941,8 +1019,13 @@ class FastPathRouter:
             tool_name=tool_name,
             result=result,
             latency_ms=(time.perf_counter() - t0) * 1000.0,
-            private=tool_name in ("clipboard", "location"),
+            private=tool_name in ("clipboard", "location")
+            or result["action"] in _PRIVATE_ACTIONS,
         )
+
+    def _match_chrome(self, request: str) -> tuple[str, dict[str, Any]] | None:
+        command = parse_chrome_command(request, self.repository.list_chrome_profiles())
+        return self._chrome(command) if command is not None else None
 
     def _match_command(self, text: str) -> tuple[str, dict[str, Any]] | None:
         """Match one command; compound ones not known here always go to Vertex AI."""
